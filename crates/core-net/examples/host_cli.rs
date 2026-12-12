@@ -1,4 +1,4 @@
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use core_net::{accept, discovery::Discovery, host};
 use std::{env, time::Duration};
 
@@ -40,17 +40,36 @@ async fn main() -> Result<()> {
 async fn listen(ep: &quinn::Endpoint) {
     while let Some(incoming) = ep.accept().await {
         let addr = incoming.remote_address();
-        if let Err(error) = serve(incoming).await {
-            eprintln!("{addr}: {error:#}");
-        } else {
-            println!("Client disconnected");
+        println!("QUIC Initial received from {addr}");
+        let active = serve(incoming);
+        tokio::pin!(active);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut active => {
+                    match result {
+                        Ok(()) => println!("Client disconnected"),
+                        Err(error) => eprintln!("{addr}: {error:#}"),
+                    }
+                    break;
+                }
+                next = ep.accept() => {
+                    let Some(next) = next else { return };
+                    eprintln!("Host busy with {addr}. Refusing {}", next.remote_address());
+                    next.refuse();
+                }
+            }
         }
+        println!("Waiting for a client. Press Ctrl+C to stop.");
     }
 }
 
 async fn serve(incoming: quinn::Incoming) -> Result<()> {
     let addr = incoming.remote_address();
-    let conn = tokio::time::timeout(Duration::from_secs(8), incoming).await??;
+    let conn = tokio::time::timeout(Duration::from_secs(8), incoming)
+        .await
+        .context("QUIC handshake timed out after 8s")??;
+    println!("QUIC handshake complete with {addr}. Waiting for pairing.");
     let session = accept(conn, |pin| {
         println!(
             "Client {addr} | PIN {} (one use, 60s)",
