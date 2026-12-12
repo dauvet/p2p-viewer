@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.pdb
+*.log
+.DS_Store
+apple/P2PViewerMac/build/
+apple/P2PViewerMac/*.xcodeproj/xcuserdata/
+native/win-hwenc/build/
