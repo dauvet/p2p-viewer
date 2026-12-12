@@ -208,6 +208,7 @@ Use AVC as the next comparison baseline. Repeat with the same motion loop and te
 - [x] Export per-trial RTT p95 and p99, timeouts, delta from idle, video delivery and sender metrics. Keep RV21 defaults unchanged.
 - [x] Windows 1440p AMF pattern smoke test, 5 seconds per trial on loopback. All eight trials delivered 300/300 frames each, with zero loaded probe timeouts. Loaded p95 ranged from 0.549 to 0.679 ms. Adaptive GOP trials received four IDRs versus six in the baseline, including the explicit refresh probe.
 - [x] Compare all eight profiles for 30 seconds each on Windows to Mac Wi-Fi.
+- [x] Run 300 seconds each of baseline, paced and dual on the 1440p60 desktop over Wi-Fi.
 - [ ] Verify p95 below 10 ms, supplemental p99 below 20 ms and no timeouts alongside the existing Phase 2.1 video and CPU targets. Validate over 300 seconds per trial before selecting defaults. Low-complexity GPU patterns and loopback do not establish Wi-Fi performance.
 
 #### RV22 desktop screening, 2026-12-12
@@ -227,7 +228,27 @@ Eight sequential 30-second H.264 runs at 2560x1440, 3 seconds idle before each. 
 
 Only paced cleared all numerical thresholds in this short run. Its p95 was just 0.012 ms below the limit and encode p95 was 0.019 ms below the limit. Compared with baseline, observed input p95 was 39.0% lower and p99 was 55.8% lower. Dual had the smallest increase from idle but exceeded the absolute p95 limit. Idle conditions and delivered bitrates varied. This single pass does not establish causality.
 
-Use win-host verify for 300 seconds each of baseline, paced and dual before changing defaults. The Mac uses client_cli tune. No 30-second case qualifies for the final verdict.
+#### RV22 focused verification, 2026-12-12
+
+The three sequential 300-second H.264 cases match the CSV at its reported precision. All used a 2560x1440 desktop at 60 Hz with 15,000 reliable wheel probes per loaded case. No outstanding IDR remained. **None qualified for a default change.**
+
+| Metric | Baseline | Paced | Dual |
+| --- | ---: | ---: | ---: |
+| Idle p95 ms (150 probes) | 74.405 | 11.851 | 6.601 |
+| Loaded p95 / p99 ms | 15.711 / 42.314 | 14.247 / 34.734 | 13.129 / 33.886 |
+| Loaded timeouts (250 ms) | 58 | 0 | 0 |
+| Encoded / complete FPS | 59.81 / 59.27 | 59.85 / 59.68 | 59.91 / 59.75 |
+| Complete / encoded frames | 17,782 / 17,944 | 17,904 / 17,956 | 17,925 / 17,972 |
+| Complete % | 99.097 | 99.710 | 99.738 |
+| Encode p95 ms | 4.276 | 4.240 | 4.291 |
+| Host CPU % | 0.486 | 0.487 | 0.526 |
+| Sender drops | 160 | 45 | 43 |
+| Missing / queued datagrams | 9 / 173,388 | 17 / 158,733 | 10 / 184,988 |
+| Received Mbps | 5.032 | 4.576 | 5.383 |
+
+Both paced and dual met the frame, CPU, encode and timeout thresholds but missed both RTT thresholds. The short paced result did not hold over five minutes. Dual had the lowest observed loaded RTT percentiles. Idle p95 varied more than the differences between loaded cases. Each idle window lasted only three seconds. The negative baseline delta cannot establish that streaming reduced RTT. Timed-out echoes are excluded from percentiles.
+
+Keep current defaults. Inspect per-probe and frame timestamps for clustered stalls, IDR overlap and persistent latency before deciding on another transport change. The summary files cannot distinguish these patterns or attribute them to Wi-Fi.
 
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
 - [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.
