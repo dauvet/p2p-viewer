@@ -112,3 +112,49 @@ The CLI prints the exact report directory under `~/.p2p-viewer/benchmarks/stress
 | cpu_pct_one_core / process_peak_rss_mib | Process CPU relative to one logical core and lifetime peak resident memory in MiB. Peak memory can carry over between cases |
 
 Compare complete FPS and input tails together. Large bursts may deliver full throughput while delaying control. Reliable input RTT is a different measurement from the Phase 1 datagram RTT target. Repeat on the physical machines before selecting a bitrate.
+
+## Phase 1.2 A/B benchmark
+
+Build the two release examples from the same source. Stop the previous host with Ctrl+C, then launch the updated Windows host using the existing firewall path.
+
+```powershell
+cargo build --release --locked -p core-net --example host_cli
+if ($LASTEXITCODE -eq 0) {
+    Copy-Item .\target\release\examples\host_cli.exe .\target\release\examples\host_diag.exe -Force -ErrorAction Stop
+    .\target\release\examples\host_diag.exe
+}
+```
+
+Check for **optimize OP12** in the banner. Choose a Mac command from the workspace root. Replace the example IP with the Windows address or use `auto` for mDNS.
+
+```sh
+# Full matrix, 50 Mbps at 60 FPS
+cargo run --release --locked -p core-net --example client_cli -- optimize 192.168.88.102:45321
+
+# Short connectivity check, two seconds per case and 125 Hz mouse
+cargo run --release --locked -p core-net --example client_cli -- optimize 192.168.88.102:45321 2 125 50
+
+# Comparison at 25 Mbps
+cargo run --release --locked -p core-net --example client_cli -- optimize 192.168.88.102:45321 5 all 25
+```
+
+Arguments after `optimize` are target, seconds per case (1–30, default 5), mouse Hz (125/500/1000 or all), and Mbps (10/25/50/100, default 50). Each rate includes one unloaded shared case and five pairs of loaded cases. Each pair changes only the input connection and alternates test order between pairs. Both connections stay open throughout the run. Only one PIN and one host UDP port are used. The default run takes about three minutes and attempts 937.5 MB of synthetic payload before protocol overhead.
+
+The shared burst case at each rate is the reference. Compare OP12 runs with the same rate and bitrate. ST01 uses a different input model and remains available through `stress`. The client sends independent synthetic keyboard and mouse events without waiting for replies. Neither endpoint injects OS events. The keyboard uses 50 reliable streams per second in each direction. Mouse movement uses QUIC datagrams. The sender records actual dispatch lag and skips expired slots.
+
+| Strategy | Packet scheduling |
+| --- | --- |
+| Burst | Original ST01 video scheduling |
+| Group32, Group16, Group8 | Spread groups of at most 32, 16 or 8 packets over 40% of the remaining frame time |
+| Adaptive | At frame admission choose 32 packets over 25% when the queue is empty, 16 over 40% with some backlog, or 8 over 55% above half a frame of backlog |
+
+Scheduling uses absolute targets. Timer resolution can merge adjacent groups. Adaptive changes pacing only. The requested bitrate and FPS remain fixed for a fair comparison.
+
+### Reading OP12 results
+
+The client writes `events.csv` and `optimize.json` to the printed `~/.p2p-viewer/benchmarks/optimize-<timestamp>/` directory. Send only these two files. JSON is checkpointed after each case and contains the final selection after all cases finish.
+
+- Each event in the CSV has one status. **skipped** means the client missed its send slot, **missing** means no matching response before the end of the 300 ms drain, **late** means RTT at least 250 ms and **ok** is a timely reply. A missing reply does not establish where loss occurred. RTT percentiles include all observed replies. Schedule lag is measured separately.
+- A loaded case qualifies with at least 59.4 complete FPS, 95% useful payload, assembly p95 below 10 ms and no corrupt chunks. Both input channels must have p95 below 10 ms, p99 below 20 ms, no missing or late responses and less than 1% skipped slots.
+- At each polling rate, minimize the higher of mouse and keyboard p95 among qualifying cases. Break ties with assembly p95. A null selection means none passed. A positive improvement is a reduction versus the same-rate shared burst. No production settings are changed.
+- Repeat promising configurations on physical machines. Short runs and sequential Wi-Fi tests can fluctuate. These diagnostics exclude capture, encoding, decoding and display.

@@ -47,7 +47,45 @@ The mean difference was 0.209 ms across separate measurement windows. QUIC avera
 - [x] Track scheduling misses, queue pressure, reassembly, useful bitrate, CPU and peak memory.
 - [x] Compare reliable input RTT against an idle baseline and export JSON and CSV [stress reports](../crates/core-net/README.md#phase-11-streaming-stress-test).
 - [x] Exercise 50 Mbps at 60 FPS for 10 seconds and all 12 short cases on Windows UDP loopback.
-- [ ] Record the physical macOS / Windows Wi-Fi results and evaluate frame loss and input RTT under load. The earlier Wi-Fi baseline is provisionally acceptable for testing. The original datagram RTT goal remains separate.
+- [x] Measure the physical Windows-to-macOS Wi-Fi stream at 50 Mbps / 60 FPS via direct IPv4. The earlier Wi-Fi baseline is provisionally acceptable for testing. The original datagram RTT goal remains separate.
+- [x] Compare all 12 bitrate and FPS combinations on the physical Wi-Fi network.
+- [ ] Investigate reliable input p95 under load and repeat the 25 and 50 Mbps tests at 60 FPS.
+
+**2026-12-12 · ST01 over Wi-Fi** — 3 s idle, then 10 s of synthetic video. The host missed one scheduling deadline and queued 599 of 600 frames. The client assembled all 599 frames (54,509 chunks, 49.917 useful Mbps, 59.9 FPS). No backpressure skips or incomplete frames after enqueue. Assembly p95 was 12.651 ms from first to last chunk.
+
+| Reliable input | Sent / scheduled | Timeouts | Mean ms | p50 ms | p95 ms | p99 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 150/150 | 0 | 4.980 | 4.701 | 7.466 | 13.415 | 16.860 |
+| 50 Mbps / 60 FPS | 492/500 | 0 | 7.828 | 7.137 | 13.075 | 19.946 | 23.786 |
+
+Under load, input p95 rose by 5.609 ms and 118 of 492 replies took over 10 ms. Eight input slots were skipped before transmission. The test did not measure capture, decoding or display latency.
+
+**ST01 Wi-Fi matrix, direct IPv4** — 3 s idle (input p95 6.068 ms), then 10 s per case. All 5,694 input records matched the CSV. No submitted probe timed out. The loaded cases skipped 455 of 6,000 scheduled input slots. Input percentiles exclude those slots.
+
+| Mbps | FPS | Complete / target | Useful Mbps | Assembly p95 ms | Input p95 ms | Input p99 ms | Missed input slots / 500 | Frames skipped by backpressure |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 30 | 300/300 | 10.000 | 8.749 | 7.850 | 17.182 | 4 | 0 |
+| 10 | 60 | 600/600 | 10.000 | 4.947 | 8.648 | 13.748 | 3 | 0 |
+| 10 | 120 | 1200/1200 | 10.000 | 3.745 | 10.855 | 19.865 | 7 | 0 |
+| 25 | 30 | 299/300 | 24.917 | 13.442 | 12.859 | 18.932 | 7 | 0 |
+| 25 | 60 | 600/600 | 25.000 | 7.543 | 11.355 | 17.026 | 3 | 0 |
+| 25 | 120 | 1194/1200 | 24.875 | 5.755 | 10.770 | 16.675 | 5 | 0 |
+| 50 | 30 | 299/300 | 49.833 | 17.596 | 14.168 | 18.505 | 5 | 0 |
+| 50 | 60 | 600/600 | 50.000 | 13.803 | 16.425 | 27.520 | 17 | 0 |
+| 50 | 120 | 1195/1200 | 49.792 | 8.840 | 17.299 | 27.260 | 17 | 5 |
+| 100 | 30 | 300/300 | 100.000 | 40.530 | 30.129 | 49.771 | 118 | 0 |
+| 100 | 60 | 587/600 | 97.833 | 25.140 | 34.223 | 46.336 | 138 | 13 |
+| 100 | 120 | 1174/1200 | 97.833 | 14.440 | 30.184 | 44.230 | 131 | 26 |
+
+Only 10 Mbps at 30 and 60 FPS met all proposed screening thresholds (drop <1%, useful throughput at least 95%, input p95 <10 ms, p99 <20 ms, zero timeouts, backpressure skips <1%). Use 10 Mbps at 60 FPS as the responsiveness reference and 25 Mbps at 60 FPS as the next optimization case. Synthetic traffic does not establish image quality. At 50 Mbps / 60 FPS, p95 rose from 13.075 ms in the standalone run to 16.425 ms in the matrix despite full frame delivery.
+
+### Phase 1.2 — Input latency and pacing experiments
+
+- [x] Preserve ST01 and implement the [OP12 comparison](../crates/core-net/README.md#phase-12-ab-benchmark) with shared burst, 32/16/8 packet groups and adaptive pacing.
+- [x] Compare shared and secondary QUIC input connections on one UDP port, bound to a single PIN pairing.
+- [x] Generate overlapping 125/500/1000 Hz mouse datagrams and 50 Hz reliable key probes. Record RTT, dispatch lag, skipped slots and unreturned probes separately.
+- [x] Export event CSV and JSON metrics, apply explicit eligibility criteria and rank results per polling rate.
+- [ ] Validate at 50 Mbps / 60 FPS on physical Wi-Fi, repeat at 25 Mbps and verify repeatability before adopting a transport change.
 
 ### Phase 2: Windows Capture & Hardware Encode (`native/win-hwenc`, `native/win-host`)
 - [ ] Implement DXGI Desktop Duplication in C++20.

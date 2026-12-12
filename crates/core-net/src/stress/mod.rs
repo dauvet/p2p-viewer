@@ -1,7 +1,9 @@
 //! Phase 1.1 synthetic streaming. No capture, codec or OS input injection.
+pub mod optimize;
 mod resources;
 use crate::{video, Session, SETUP};
 use anyhow::{ensure, Context, Result};
+use optimize::Pacing;
 use protocol::{DatagramHeader, InputEvent, Kind, HEADER};
 use resources::Meter;
 pub use resources::Resources;
@@ -72,7 +74,12 @@ pub struct SenderStats {
     pub resources: Resources,
 }
 
-async fn generate(session: &Session, case: Case, start: Instant) -> Result<SenderStats> {
+async fn generate(
+    session: &Session,
+    case: Case,
+    start: Instant,
+    pacing: Pacing,
+) -> Result<SenderStats> {
     let mut stats = SenderStats::default();
     let meter = Meter::start();
     let capacity = session.conn.datagram_send_buffer_space();
@@ -100,9 +107,21 @@ async fn generate(session: &Session, case: Case, start: Instant) -> Result<Sende
             continue;
         }
         let mut complete = true;
+        let (group, fraction) = pacing.plan(backlog, wire);
+        let chunks = len.div_ceil(payload);
+        let window = deadline
+            .saturating_duration_since(Instant::now())
+            .mul_f64(fraction);
+        let frame_start = Instant::now();
         for (n, packet) in
             video::packetize(&data[..len], case.base() + i, 0, session.limit)?.enumerate()
         {
+            if group != 0 && n > 0 && n % group == 0 {
+                let target = frame_start + window.mul_f64(n as f64 / chunks as f64);
+                if target > Instant::now() {
+                    sleep_until(target).await;
+                }
+            }
             if Instant::now() >= deadline {
                 complete = false;
                 break;
@@ -148,7 +167,7 @@ pub(crate) async fn serve(session: &Session, req: &[u8], mut tx: quinn::SendStre
     tx.write_all(MAGIC).await?;
     let start = Instant::now();
     let run = async {
-        let stats = generate(session, case, start).await?;
+        let stats = generate(session, case, start, Pacing::Burst).await?;
         tx.write_all(&serde_json::to_vec(&stats)?).await?;
         tx.finish()?;
         // Keep replying to input already in flight after the final burst.
@@ -172,7 +191,12 @@ pub struct ReceiverStats {
     pub assembly_ms: Vec<f64>,
 }
 
-async fn collect(session: &Session, case: Case, end: Instant) -> Result<ReceiverStats> {
+async fn collect(
+    session: &Session,
+    case: Case,
+    end: Instant,
+    mut mouse: impl FnMut(&[u8], Instant),
+) -> Result<ReceiverStats> {
     let mut stats = ReceiverStats::default();
     let mut state = video::Depacketizer::default();
     let mut current = None;
@@ -184,6 +208,10 @@ async fn collect(session: &Session, case: Case, end: Instant) -> Result<Receiver
         };
         let data = data?;
         let now = Instant::now();
+        if data.first() == Some(&(Kind::MouseMove as u8)) {
+            mouse(&data, now);
+            continue;
+        }
         let Ok((h, body)) = DatagramHeader::parse(data.clone()) else {
             stats.invalid_chunks += 1;
             continue;
@@ -296,7 +324,7 @@ pub async fn run(session: &Session, case: Case) -> Result<Run> {
     .context("restart the updated ST01 host")?;
     let start = Instant::now();
     let meter = Meter::start();
-    let video = collect(session, case, start + case.duration() + DRAIN);
+    let video = collect(session, case, start + case.duration() + DRAIN, |_, _| {});
     let probes = async {
         let samples = input(session, case, start).await?;
         sleep_until(start + case.duration()).await;

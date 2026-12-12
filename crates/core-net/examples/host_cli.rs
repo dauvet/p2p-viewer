@@ -15,7 +15,9 @@ async fn main() -> Result<()> {
     let (ep, hash, diagnostic) = benchmark::host(&dir, arg.parse()?)?;
     let port = ep.local_addr()?.port();
     let name = format!("p2p-{}", &hash[..12]);
-    println!("Host {name} | UDP {port} | benchmark v1 | stress ST01\nSHA-256 {hash}");
+    println!(
+        "Host {name} | UDP {port} | benchmark v1 | stress ST01 | optimize OP12\nSHA-256 {hash}"
+    );
     let mdns = Discovery::new()
         .and_then(|d| {
             d.advertise(&name, port)?;
@@ -55,6 +57,9 @@ async fn listen(ep: &quinn::Endpoint, diagnostic: &benchmark::Host) {
                 }
                 next = ep.accept() => {
                     let Some(next) = next else { return };
+                    let next=if next.remote_address().ip()==addr.ip(){
+                        match diagnostic.route_input(next){None=>continue,Some(other)=>other}
+                    }else{next};
                     eprintln!("Host busy with {addr}. Refusing {}", next.remote_address());
                     next.refuse();
                 }

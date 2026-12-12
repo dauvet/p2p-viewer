@@ -1,3 +1,4 @@
+pub mod optimize;
 pub mod stress;
 use anyhow::{ensure, Result};
 use core_net::{

@@ -82,6 +82,29 @@ async fn run(simulated: bool) -> Result<()> {
             assert!(result.receiver.complete_frames <= result.sender.queued_frames);
             assert!(result.input_ms.iter().any(Option::is_some));
         }
+        if attempt == 2 {
+            use stress::optimize::{Link, Pacing, Trial};
+            let (link, route) = tokio::join!(Link::open(&client, &ep), async {
+                let incoming = server.accept().await.unwrap();
+                diagnostic.route_input(incoming)
+            });
+            assert!(route.is_none());
+            let link = link?;
+            for (id, dual) in [(1, false), (2, true)] {
+                let trial = Trial {
+                    case: stress::Case::new(id, 10, 60, 1)?,
+                    pacing: Pacing::Group8,
+                    dual,
+                    mouse_hz: 125,
+                };
+                let result = link.measure(trial).await?;
+                assert_eq!(result.mouse.len(), 125);
+                assert_eq!(result.keyboard.len(), 50);
+                assert!(result.mouse.iter().any(|e| e.status == "ok"));
+                assert!(result.keyboard.iter().any(|e| e.status == "ok"));
+                assert!(result.receiver.complete_frames > 0);
+            }
+        }
         let mut suite = benchmark::Client::start(&client).await?;
         for size in [54, 64, 512, 1100] {
             assert!(suite.probe(benchmark::Mode::Quic, size).await?.is_some());

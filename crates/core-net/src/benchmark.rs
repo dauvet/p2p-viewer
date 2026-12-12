@@ -32,7 +32,7 @@ struct Permit {
 }
 type Gate = Arc<Mutex<Option<Permit>>>;
 
-pub struct Host(Gate);
+pub struct Host(Gate, crate::stress::optimize::link::Pending);
 struct Registration(Gate);
 impl Drop for Registration {
     fn drop(&mut self) {
@@ -138,10 +138,16 @@ pub fn host(dir: &Path, port: u16) -> Result<(Endpoint, String, Host)> {
         Arc::new(shared),
         runtime,
     )?;
-    Ok((ep, hash, Host(gate)))
+    Ok((ep, hash, Host(gate, Default::default())))
 }
 
 impl Host {
+    pub fn route_input(&self, incoming: quinn::Incoming) -> Option<quinn::Incoming> {
+        match self.1.lock().unwrap().take() {
+            Some(sender) => sender.send(incoming).err(),
+            None => Some(incoming),
+        }
+    }
     /// The CLI serves one paired peer at a time. Ignore raw packets until
     /// that peer requests a measurement over its authenticated stream.
     pub async fn serve(&self, session: &Session) -> Result<()> {
@@ -151,6 +157,7 @@ impl Host {
             Probe(Bytes),
         }
         let mut registration = None;
+        let mut side = None;
         loop {
             let event = tokio::select! {
                 stream = c.accept_bi(), if registration.is_none() => stream.map(|(tx,rx)| Event::Setup(tx,rx)),
@@ -163,7 +170,23 @@ impl Host {
             };
             match event {
                 Event::Setup(mut tx, mut rx) => {
-                    let req = timeout(crate::SETUP, rx.read_to_end(8)).await??;
+                    let req = timeout(crate::SETUP, rx.read_to_end(9)).await??;
+                    use crate::stress::optimize;
+                    if req == optimize::link::LINK {
+                        ensure!(side.is_none(), "duplicate input link");
+                        side = Some(optimize::link::accept(session, &self.1, tx).await?);
+                        continue;
+                    }
+                    if req.starts_with(optimize::MAGIC) {
+                        optimize::serve(
+                            session,
+                            side.as_ref().context("missing input connection")?,
+                            &req,
+                            tx,
+                        )
+                        .await?;
+                        continue;
+                    }
                     if req.starts_with(crate::stress::MAGIC) {
                         crate::stress::serve(session, &req, tx).await?;
                         continue;

@@ -48,19 +48,24 @@ async fn main() -> Result<()> {
         println!("client_cli [auto|IPv4:port] [samples=500] [bytes=64]");
         println!("client_cli benchmark [auto|IPv4:port] [samples=200] [bytes=64,512,1100] [gap_ms=0,1,5,10,16]");
         println!("client_cli stress [auto|IPv4:port] [Mbps=50] [FPS=60] [seconds=10]\nclient_cli stress auto all [seconds=10]");
+        println!("client_cli optimize [auto|IPv4:port] [seconds=5] [all|125|500|1000] [Mbps=50]");
         return Ok(());
     }
     let benchmark = target == "benchmark";
     let stress = target == "stress";
-    if benchmark || stress {
+    let optimize = target == "optimize";
+    if benchmark || stress || optimize {
         target = args.next().unwrap_or_else(|| "auto".into());
     }
     enum Command {
+        Optimize(suite::optimize::Plan),
         Stress(suite::stress::Plan),
         Benchmark(suite::Plan),
         Ping(u32, usize),
     }
-    let command = if stress {
+    let command = if optimize {
+        Command::Optimize(suite::optimize::Plan::parse(args)?)
+    } else if stress {
         Command::Stress(suite::stress::Plan::parse(args)?)
     } else {
         let count = args
@@ -112,6 +117,7 @@ async fn main() -> Result<()> {
     })
     .await?;
     let result = match command {
+        Command::Optimize(plan) => plan.run(&session, &ep, &dir, target == "auto").await,
         Command::Stress(plan) => plan.run(&session, &dir, target == "auto").await,
         Command::Benchmark(plan) => plan.run(&session, &dir, target == "auto").await,
         Command::Ping(count, size) => ping(&session, count, size).await,
