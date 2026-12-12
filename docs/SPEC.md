@@ -1,4 +1,4 @@
-# p2p-viewer — Technical Specification & Roadmap
+# p2p-viewer â€” Technical Specification & Roadmap
 
 ## 1. Network & Transport (`_p2pviewer._udp.local.`)
 - **Transport:** QUIC (`quinn`) over LAN UDP with TLS 1.3.
@@ -18,7 +18,7 @@
 - [x] Implement mDNS discovery (`_p2pviewer._udp.local.`) and 6-digit PIN pairing.
 - [ ] **DoD:** Mac & Windows CLI test binaries discover each other on LAN, pair via PIN, and achieve < 2ms Datagram RTT.
 
-**[Phase 1 LAN test](../crates/core-net/README.md) — 2026-12-12, macOS → Windows over Wi-Fi**
+**[Phase 1 LAN test](../crates/core-net/README.md) â€” 2026-12-12, macOS â†’ Windows over Wi-Fi**
 
 - [x] macOS resolved the Windows host via mDNS. The initial QUIC connection timed out.
 - [x] A separate direct IPv4 run completed the QUIC handshake, fingerprint comparison and PIN pairing. Negotiated datagram limit was 1162 B.
@@ -32,7 +32,7 @@
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 54 | 1000/1000 | 0 | 2.642 | 4.190 | 4.098 | 5.435 | 7.249 | 37.696 | 0/1000 |
 
-**Paired Wi-Fi benchmark** — 200 measured probes per transport for each combination of 64, 512 and 1100 bytes and 0, 1, 5, 10 and 16 ms post-reply gaps. Pooled percentiles use the original CSV samples.
+**Paired Wi-Fi benchmark** â€” 200 measured probes per transport for each combination of 64, 512 and 1100 bytes and 0, 1, 5, 10 and 16 ms post-reply gaps. Pooled percentiles use the original CSV samples.
 
 | Transport | Received | Min ms | Mean ms | p50 ms | p95 ms | p99 ms | Max ms | Below 2 ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -41,7 +41,7 @@
 
 The mean difference was 0.209 ms across separate measurement windows. QUIC averaged 3.529 ms with no added gap versus 4.190 ms with a 10 ms gap. Repeat the matrix with Ethernet on the Windows side to isolate the effect of one wireless hop.
 
-### Phase 1.1 — Streaming stress benchmark
+### Phase 1.1 â€” Streaming stress benchmark
 
 - [x] Generate bounded synthetic QUIC video bursts at 10/25/50/100 Mbps and 30/60/120 FPS.
 - [x] Track scheduling misses, queue pressure, reassembly, useful bitrate, CPU and peak memory.
@@ -51,7 +51,7 @@ The mean difference was 0.209 ms across separate measurement windows. QUIC avera
 - [x] Compare all 12 bitrate and FPS combinations on the physical Wi-Fi network.
 - [ ] Investigate reliable input p95 under load and repeat the 25 and 50 Mbps tests at 60 FPS.
 
-**2026-12-12 · ST01 over Wi-Fi** — 3 s idle, then 10 s of synthetic video. The host missed one scheduling deadline and queued 599 of 600 frames. The client assembled all 599 frames (54,509 chunks, 49.917 useful Mbps, 59.9 FPS). No backpressure skips or incomplete frames after enqueue. Assembly p95 was 12.651 ms from first to last chunk.
+**2026-12-12 Â· ST01 over Wi-Fi** â€” 3 s idle, then 10 s of synthetic video. The host missed one scheduling deadline and queued 599 of 600 frames. The client assembled all 599 frames (54,509 chunks, 49.917 useful Mbps, 59.9 FPS). No backpressure skips or incomplete frames after enqueue. Assembly p95 was 12.651 ms from first to last chunk.
 
 | Reliable input | Sent / scheduled | Timeouts | Mean ms | p50 ms | p95 ms | p99 ms | Max ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -60,7 +60,7 @@ The mean difference was 0.209 ms across separate measurement windows. QUIC avera
 
 Under load, input p95 rose by 5.609 ms and 118 of 492 replies took over 10 ms. Eight input slots were skipped before transmission. The test did not measure capture, decoding or display latency.
 
-**ST01 Wi-Fi matrix, direct IPv4** — 3 s idle (input p95 6.068 ms), then 10 s per case. All 5,694 input records matched the CSV. No submitted probe timed out. The loaded cases skipped 455 of 6,000 scheduled input slots. Input percentiles exclude those slots.
+**ST01 Wi-Fi matrix, direct IPv4** â€” 3 s idle (input p95 6.068 ms), then 10 s per case. All 5,694 input records matched the CSV. No submitted probe timed out. The loaded cases skipped 455 of 6,000 scheduled input slots. Input percentiles exclude those slots.
 
 | Mbps | FPS | Complete / target | Useful Mbps | Assembly p95 ms | Input p95 ms | Input p99 ms | Missed input slots / 500 | Frames skipped by backpressure |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -79,7 +79,7 @@ Under load, input p95 rose by 5.609 ms and 118 of 492 replies took over 10 ms. E
 
 Only 10 Mbps at 30 and 60 FPS met all proposed screening thresholds (drop <1%, useful throughput at least 95%, input p95 <10 ms, p99 <20 ms, zero timeouts, backpressure skips <1%). Use 10 Mbps at 60 FPS as the responsiveness reference and 25 Mbps at 60 FPS as the next optimization case. Synthetic traffic does not establish image quality. At 50 Mbps / 60 FPS, p95 rose from 13.075 ms in the standalone run to 16.425 ms in the matrix despite full frame delivery.
 
-### Phase 1.2 — Input latency and pacing experiments
+### Phase 1.2 â€” Input latency and pacing experiments
 
 - [x] Preserve ST01 and implement the [OP12 comparison](../crates/core-net/README.md#phase-12-ab-benchmark) with shared burst, 32/16/8 packet groups and adaptive pacing.
 - [x] Compare shared and secondary QUIC input connections on one UDP port, bound to a single PIN pairing.
@@ -89,7 +89,7 @@ Only 10 Mbps at 30 and 60 FPS met all proposed screening thresholds (drop <1%, u
 - [x] Compare 50 and 25 Mbps at 125/500/1000 Hz in the full OP12 matrix.
 - [ ] Repeat matched trials with interleaved idle controls before adopting a transport change.
 
-**OP12 short run, direct IPv4** — 2 s per case, 125 Hz mouse and 50 Hz keyboard. All 3,850 scheduled events had timely replies. All ten loaded cases completed 120/120 frames and delivered 50 Mbps each. No case met the proposed thresholds. Even without video, mouse and keyboard p95 exceeded 10 ms.
+**OP12 short run, direct IPv4** â€” 2 s per case, 125 Hz mouse and 50 Hz keyboard. All 3,850 scheduled events had timely replies. All ten loaded cases completed 120/120 frames and delivered 50 Mbps each. No case met the proposed thresholds. Even without video, mouse and keyboard p95 exceeded 10 ms.
 
 | Case | Pacing | Input connection | Mouse p95 ms | Key p95 ms | Mouse p99 ms | Key p99 ms | Assembly p95 ms |
 | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -107,7 +107,7 @@ Only 10 Mbps at 30 and 60 FPS met all proposed screening thresholds (drop <1%, u
 
 Group32 shared had the lowest worst-channel p95 (13.48 ms versus 18.03 ms for shared burst), but both p99 values exceeded 20 ms. Group16 shared kept both p99 values below 20 ms with a similar worst-channel p95 (13.66 ms). Retest both candidates. No default changed.
 
-**OP12 full Wi-Fi matrix — direct IPv4, 60 FPS, 5 seconds per case.** Each run has 3 idle and 30 loaded cases. CSV and JSON agree across 195,250 scheduled events. No loaded case passed both input p95 targets. Reported drops reconcile with sender counters. All fully queued frames were assembled.
+**OP12 full Wi-Fi matrix â€” direct IPv4, 60 FPS, 5 seconds per case.** Each run has 3 idle and 30 loaded cases. CSV and JSON agree across 195,250 scheduled events. No loaded case passed both input p95 targets. Reported drops reconcile with sender counters. All fully queued frames were assembled.
 
 | Mbps | Complete frames | Queue skips | Late skips | Partial frames | Assembly p95 <10 ms | Dual wins on input |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -135,7 +135,7 @@ At 25 Mbps only burst met the assembly threshold (both connection modes at all t
 - [ ] Validate live desktop frame rate and LAN receipt on Windows and Mac. NVENC and Intel oneVPL remain unimplemented.
 - [ ] **DoD:** Stable 60/120fps capture & encode with < 5% CPU usage.
 
-#### AMD Radeon 780M � 2026-12-12
+#### AMD Radeon 780M · 2026-12-12
 
 [Build and test steps](../native/win-host/README.md). Release mode, 1080p GPU color pattern, 10 seconds, target 25 Mbps. CPU is process utilization normalized by available logical processors.
 
@@ -172,6 +172,34 @@ Windows AMF 1440p color pattern over paired loopback, 30 seconds each. This is a
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | AVC | 1800/1800 | 0/7453 | 4.213 | 1.470 | 17.264 | 0.60% |
 | HEVC | 1800/1800 | 0/5336 | 4.411 | 1.260 | 16.150 | 0.42% |
+
+#### Windows to Mac over Wi-Fi, 2026-12-12
+
+- [x] Complete both 300-second RV21 desktop cases at 2560x1440, 60 Hz, AMD Radeon 780M.
+- [x] Meet encoded FPS, encode p95, CPU and complete-frame thresholds for both codecs.
+- [ ] Bring reliable input RTT p95 below 10 ms. Phase 2.1 remains open.
+
+| Metric | H.264 | HEVC |
+| --- | ---: | ---: |
+| Encoded / received FPS | 59.91 / 59.75 | 59.70 / 59.46 |
+| Complete / encoded | 17,925 / 17,972 | 17,837 / 17,909 |
+| Complete frames | 99.738% | 99.598% |
+| Sender drops | 40 | 69 |
+| Missing / queued datagrams | 18 / 195,623 | 8 / 189,944 |
+| Received Mbps / final target Mbps | 5.71 / 15 | 5.56 / 17 |
+| Encode p95 ms | 4.451 | 4.437 |
+| Normalized host CPU | 0.506% | 0.534% |
+| Frame arrival jitter p95 ms | 13.220 | 16.467 |
+| Input RTT p50 / p95 / p99 ms | 4.210 / 12.863 / 33.106 | 4.462 / 17.156 / 36.855 |
+| RTT at least 10 ms / probes | 1,109 / 15,000 | 1,681 / 15,000 |
+| Input timeouts | 0 | 0 |
+| Gap recovery count / p95 ms | 37 / 51.629 | 54 / 34.016 |
+
+Both cases finished with no pending IDR. Application datagram deficits include late arrivals. Sender drops include abandoned partial frames, so these counters cannot be added to infer network loss.
+
+Using client CSV timestamps, group probes sent within 20 ms before or after any complete IDR arrival. Nearest-rank RTT p95 in this group was 18.479 ms for AVC (679 probes) and 24.022 ms for HEVC (713 probes). Outside the windows it was still 11.788 and 16.228 ms. IDRs accounted for 33.4% and 39.5% of received frame bytes respectively. The association does not establish causation.
+
+Use AVC as the next comparison baseline. Repeat with the same motion loop and test IDR pacing separately from input isolation, with an idle RTT baseline for each run. One sequential pair cannot establish codec superiority or sustained 25 Mbps performance. The receiver did not decode or display the frames.
 
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
 - [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.
