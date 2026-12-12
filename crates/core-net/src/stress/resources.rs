@@ -6,7 +6,7 @@ pub struct Resources {
     pub cpu_pct_one_core: Option<f64>,
     pub process_peak_rss_mib: Option<f64>,
 }
-pub(super) struct Meter(Instant, Option<f64>);
+pub struct Meter(Instant, Option<f64>);
 impl Meter {
     pub fn start() -> Self {
         Self(Instant::now(), sample().map(|x| x.0))

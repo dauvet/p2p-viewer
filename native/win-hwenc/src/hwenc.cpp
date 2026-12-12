@@ -1,4 +1,257 @@
+#define NOMINMAX
 #include "hwenc.h"
+#include <d3d11.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+#include <core/Factory.h>
+#include <components/VideoEncoderVCE.h>
+#include <components/VideoEncoderHEVC.h>
+#include <cstdio>
+#include <memory>
 
-// Phase 2 implementation target:
-// DXGI Desktop Duplication -> ID3D11Texture2D -> NVENC / AMF / Intel oneVPL (Zero-Copy)
+using Microsoft::WRL::ComPtr;
+using namespace amf;
+static thread_local char message[512];
+extern "C" const char* hw_error() { return message; }
+
+struct Failure {};
+static void fail(const char* where, unsigned code) {
+    snprintf(message, sizeof message, "%s (0x%08x)", where, code);
+    throw Failure{};
+}
+#define DX(call) do { HRESULT result_ = (call); if (FAILED(result_)) fail(#call, result_); } while(0)
+#define AM(call) do { AMF_RESULT result_ = (call); if (result_ != AMF_OK) fail(#call, result_); } while(0)
+
+struct HwEncContext {
+    HMODULE runtime{};
+    ComPtr<ID3D11Device> device;
+    ComPtr<IDXGIOutputDuplication> duplication;
+    AMFContextPtr context;
+    AMFComponentPtr encoder;
+    AMFBufferPtr output;
+    bool hevc;
+    int pattern;
+    uint64_t acquired{}, timeouts{}, merged{}, pointerOnly{};
+    LARGE_INTEGER frequency{};
+    int64_t waitTicks{};
+    ComPtr<ID3D11Texture2D> test;
+    ComPtr<ID3D11RenderTargetView> view;
+    ComPtr<ID3D11DeviceContext> immediate;
+    uint32_t fps, rate, width, height;
+    int64_t index = 0;
+
+    ~HwEncContext() {
+        if (acquired || timeouts) {
+            printf("DXGI acquired %llu | pointer-only %llu | merged updates %llu | timeouts %llu | total wait %.3f s\n",
+                acquired, pointerOnly, merged, timeouts, double(waitTicks) / frequency.QuadPart);
+            fflush(stdout);
+        }
+        output = nullptr;
+        if (encoder) encoder->Terminate();
+        encoder = nullptr;
+        if (context) context->Terminate();
+        context = nullptr;
+        if (runtime) FreeLibrary(runtime);
+    }
+
+    void bitrate(uint32_t mbps) {
+        AM(encoder->SetProperty(hevc ? AMF_VIDEO_ENCODER_HEVC_TARGET_BITRATE :
+            AMF_VIDEO_ENCODER_TARGET_BITRATE, amf_int64(mbps) * 1000000));
+        rate = mbps;
+    }
+
+    void start(uint32_t mbps) {
+        ComPtr<IDXGIFactory1> factory;
+        DX(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        ComPtr<IDXGIAdapter1> adapter;
+        ComPtr<IDXGIOutput> display;
+        DXGI_ADAPTER_DESC1 gpu{};
+        for (UINT i = 0; !display; ++i) {
+            HRESULT hr = factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf());
+            if (hr == DXGI_ERROR_NOT_FOUND) fail("No active AMD display for AMF", hr);
+            DX(hr);
+            DX(adapter->GetDesc1(&gpu));
+            if (gpu.VendorId != 0x1002) continue;
+            for (UINT j = 0;; ++j) {
+                hr = adapter->EnumOutputs(j, display.ReleaseAndGetAddressOf());
+                if (hr == DXGI_ERROR_NOT_FOUND) break;
+                DX(hr);
+                DXGI_OUTPUT_DESC desc{};
+                DX(display->GetDesc(&desc));
+                if (desc.AttachedToDesktop) break;
+                display.Reset();
+            }
+        }
+        DX(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr));
+        ComPtr<IDXGIOutput1> monitor;
+        DX(display.As(&monitor));
+        DXGI_OUTDUPL_DESC desc{};
+        if (pattern) {
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width = pattern == 2 ? 2560 : 1920;
+            d.Height = pattern == 2 ? 1440 : 1080;
+            d.ArraySize = d.MipLevels = d.SampleDesc.Count = 1;
+            d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+            DX(device->CreateTexture2D(&d, nullptr, &test));
+            DX(device->CreateRenderTargetView(test.Get(), nullptr, &view));
+            device->GetImmediateContext(&immediate);
+            desc.ModeDesc.Width = d.Width;
+            desc.ModeDesc.Height = d.Height;
+            desc.Rotation = DXGI_MODE_ROTATION_IDENTITY;
+        } else {
+            DX(monitor->DuplicateOutput(device.Get(), &duplication));
+            duplication->GetDesc(&desc);
+            QueryPerformanceFrequency(&frequency);
+            const auto hz = desc.ModeDesc.RefreshRate;
+            if (hz.Denominator && hz.Numerator) {
+                const double refresh = double(hz.Numerator) / hz.Denominator;
+                const auto rounded = static_cast<uint32_t>(refresh + 0.5);
+                if (rounded && rounded < fps) fps = rounded;
+                printf("DXGI mode %.2f Hz | capped at %u FPS\n", refresh, fps);
+            }
+        }
+        auto w = desc.ModeDesc.Width, h = desc.ModeDesc.Height;
+        width = w;
+        height = h;
+        if (desc.Rotation != DXGI_MODE_ROTATION_IDENTITY || (w | h) & 1)
+            fail("Expected unrotated display with even dimensions", desc.Rotation);
+        runtime = LoadLibraryExW(AMF_DLL_NAME, nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!runtime) fail("AMF runtime", GetLastError());
+        auto init = reinterpret_cast<AMFInit_Fn>(GetProcAddress(runtime, AMF_INIT_FUNCTION_NAME));
+        if (!init) fail("AMFInit", GetLastError());
+        AMFFactory* api = nullptr;
+        AM(init(AMF_FULL_VERSION, &api));
+        AM(api->CreateContext(&context));
+        AM(context->InitDX11(device.Get()));
+        AM(api->CreateComponent(context, hevc ? AMFVideoEncoder_HEVC : AMFVideoEncoderVCE_AVC, &encoder));
+        auto set = [&](const wchar_t* key, auto value) {
+            auto rc = encoder->SetProperty(key, value);
+            if (rc != AMF_OK) {
+                snprintf(message, sizeof message, "AMF %ls failed (%d)", key, rc);
+                throw Failure{};
+            }
+        };
+        if (hevc) {
+            set(AMF_VIDEO_ENCODER_HEVC_USAGE, AMF_VIDEO_ENCODER_HEVC_USAGE_ULTRA_LOW_LATENCY);
+            set(AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_HEVC_RATE_CONTROL_METHOD_CBR);
+            set(AMF_VIDEO_ENCODER_HEVC_GOP_SIZE, amf_int64(fps));
+            set(AMF_VIDEO_ENCODER_HEVC_INTRA_REFRESH_NUM_CTBS_PER_SLOT, amf_int64(((w+63)/64 * ((h+63)/64)+fps-1)/fps));
+        } else {
+            set(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY);
+            set(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
+            set(AMF_VIDEO_ENCODER_B_PIC_PATTERN, amf_int64(0));
+            set(AMF_VIDEO_ENCODER_IDR_PERIOD, amf_int64(fps));
+            set(AMF_VIDEO_ENCODER_INTRA_REFRESH_NUM_MBS_PER_SLOT, amf_int64(((w+15)/16 * ((h+15)/16)+fps-1)/fps));
+        }
+        set(hevc ? AMF_VIDEO_ENCODER_HEVC_FRAMESIZE : AMF_VIDEO_ENCODER_FRAMESIZE, AMFConstructSize(w,h));
+        set(hevc ? AMF_VIDEO_ENCODER_HEVC_FRAMERATE : AMF_VIDEO_ENCODER_FRAMERATE, AMFConstructRate(fps,1));
+        set(hevc ? AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE : AMF_VIDEO_ENCODER_LOWLATENCY_MODE, true);
+        set(hevc ? AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT : AMF_VIDEO_ENCODER_QUERY_TIMEOUT, amf_int64(10));
+        bitrate(mbps);
+        AM(encoder->Init(AMF_SURFACE_BGRA, w, h));
+        printf("%ls | %s %ux%u | AMF %s %u FPS %u Mbps\n",gpu.Description,pattern?"GPU pattern":"DXGI",w,h,hevc?"HEVC":"AVC",fps,mbps);
+        fflush(stdout);
+    }
+
+    LARGE_INTEGER started;
+    int next(bool idr, uint32_t mbps) {
+        output = nullptr;
+        if (rate != mbps) bitrate(mbps);
+        ComPtr<IDXGIResource> resource;
+        DXGI_OUTDUPL_FRAME_INFO info{};
+        if (!pattern) {
+            LARGE_INTEGER before, after;
+            QueryPerformanceCounter(&before);
+            HRESULT status = duplication->AcquireNextFrame(1000/fps, &info, &resource);
+            QueryPerformanceCounter(&after);
+            waitTicks += after.QuadPart - before.QuadPart;
+            if (status == DXGI_ERROR_WAIT_TIMEOUT) {
+                ++timeouts;
+                return 0;
+            }
+            DX(status);
+            ++acquired;
+            if (!info.LastPresentTime.QuadPart) ++pointerOnly;
+            if (info.AccumulatedFrames > 1) merged += info.AccumulatedFrames - 1;
+        }
+        struct Lease {
+            IDXGIOutputDuplication* owner;
+            ~Lease() { if (owner) owner->ReleaseFrame(); }
+        } lease{duplication.Get()};
+        // Cursor-only events carry no new desktop image. Keep any IDR pending.
+        if (!pattern && !info.LastPresentTime.QuadPart) return 0;
+        QueryPerformanceCounter(&started);
+        ComPtr<ID3D11Texture2D> texture;
+        if (pattern) {
+            const float color[] = {float(index%60)/60,0.3f,0.5f,1};
+            immediate->ClearRenderTargetView(view.Get(), color);
+            texture = test;
+        } else {
+            DX(resource.As(&texture));
+        }
+        AMFSurfacePtr input;
+        AM(context->CreateSurfaceFromDX11Native(texture.Get(), &input, nullptr));
+        input->SetPts(index * 10000000 / fps);
+        input->SetDuration(10000000 / fps);
+        if (idr || index % fps == 0) {
+            if (hevc) {
+                AM(input->SetProperty(AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE, AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR));
+                AM(input->SetProperty(AMF_VIDEO_ENCODER_HEVC_INSERT_HEADER, true));
+            } else {
+                AM(input->SetProperty(AMF_VIDEO_ENCODER_FORCE_PICTURE_TYPE, AMF_VIDEO_ENCODER_PICTURE_TYPE_IDR));
+                AM(input->SetProperty(AMF_VIDEO_ENCODER_INSERT_SPS, true));
+                AM(input->SetProperty(AMF_VIDEO_ENCODER_INSERT_PPS, true));
+            }
+        }
+        AM(encoder->SubmitInput(input));
+        ++index;
+        // Keep the acquired desktop texture leased until the encoder finishes.
+        auto deadline = GetTickCount64() + 1500;
+        do {
+            AMFDataPtr data;
+            auto rc = encoder->QueryOutput(&data);
+            if (rc != AMF_REPEAT) AM(rc);
+            if (data) {
+                output = AMFBufferPtr(data);
+                if (!output || !output->GetSize() || output->GetSize() > UINT32_MAX || !output->GetNative())
+                    fail("Invalid bitstream", 0);
+                return 1;
+            }
+        } while (GetTickCount64() < deadline);
+        fail("AMF output timeout", 0);
+        return -1;
+    }
+};
+
+extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern) {
+    try {
+        if ((fps != 60 && fps != 120) || !mbps || mbps > 100) fail("Invalid settings",0);
+        auto p = std::make_unique<HwEncContext>();
+        p->fps = fps;
+        p->pattern = pattern; p->hevc = hevc != 0;
+        p->start(mbps);
+        return p.release();
+    } catch (Failure&) {} catch (...) { strcpy_s(message,"AMF initialization failed"); }
+    return nullptr;
+}
+extern "C" int hw_next(HwEncContext* p, int idr, uint32_t mbps, const uint8_t** data, uint32_t* len, uint32_t* encode_us) {
+    try {
+        if (!p->next(idr != 0, mbps)) return 0;
+        LARGE_INTEGER now, freq;
+        QueryPerformanceCounter(&now);
+        QueryPerformanceFrequency(&freq);
+        *encode_us = uint32_t((now.QuadPart - p->started.QuadPart)*1000000/freq.QuadPart);
+        *data = static_cast<const uint8_t*>(p->output->GetNative());
+        *len = static_cast<uint32_t>(p->output->GetSize());
+        return 1;
+    } catch (Failure&) {} catch (...) { strcpy_s(message,"AMF capture failed"); }
+    return -1;
+}
+extern "C" void hw_close(HwEncContext* p) { delete p; }
+
+extern "C" HwStats hw_stats(const HwEncContext* p) {
+    return {p->width, p->height, p->fps, uint32_t(p->pointerOnly),
+            uint32_t(p->merged), uint32_t(p->timeouts)};
+}

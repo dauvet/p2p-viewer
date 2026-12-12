@@ -5,7 +5,7 @@ use crate::{video, Session, SETUP};
 use anyhow::{ensure, Context, Result};
 use optimize::Pacing;
 use protocol::{DatagramHeader, InputEvent, Kind, HEADER};
-use resources::Meter;
+pub use resources::Meter;
 pub use resources::Resources;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;

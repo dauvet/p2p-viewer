@@ -11,3 +11,5 @@ add_library(win_hwenc STATIC
 target_include_directories(win_hwenc PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
+target_include_directories(win_hwenc PRIVATE vendor/amf)
+target_link_libraries(win_hwenc PUBLIC d3d11 dxgi)

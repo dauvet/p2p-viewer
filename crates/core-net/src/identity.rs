@@ -58,6 +58,8 @@ pub(crate) fn server_config(dir: &Path) -> Result<(ServerConfig, String)> {
 
 fn transport() -> Arc<quinn::TransportConfig> {
     let mut cfg = quinn::TransportConfig::default();
+    #[cfg(windows)]
+    cfg.enable_segmentation_offload(false);
     cfg.max_idle_timeout(Some(std::time::Duration::from_secs(75).try_into().unwrap()))
         .keep_alive_interval(Some(std::time::Duration::from_secs(5)));
     Arc::new(cfg)

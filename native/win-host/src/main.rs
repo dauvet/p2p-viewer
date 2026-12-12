@@ -1,6 +1,14 @@
-//! Windows Host entry point (Service + Session Agent + Tray).
-//! Phase 2 & Phase 4 implementation target.
+#[cfg(windows)]
+mod windows;
 
+#[cfg(windows)]
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    windows::run().await
+}
+
+#[cfg(not(windows))]
 fn main() {
-    println!("p2p-viewer win-host placeholder");
+    eprintln!("win-host requires Windows and an AMD display");
+    std::process::exit(1);
 }

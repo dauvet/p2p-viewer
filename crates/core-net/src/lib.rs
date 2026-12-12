@@ -1,6 +1,7 @@
 pub mod benchmark;
 pub mod discovery;
 mod identity;
+pub mod live;
 pub mod stress;
 pub mod video;
 pub use identity::host;
@@ -144,6 +145,14 @@ pub async fn connect_on(
 }
 
 impl Session {
+    pub fn video_space(&self) -> usize {
+        self.conn.datagram_send_buffer_space()
+    }
+
+    pub fn disconnected(&self) -> bool {
+        self.conn.close_reason().is_some()
+    }
+
     pub fn limit(&self) -> usize {
         self.limit
     }
@@ -165,8 +174,20 @@ impl Session {
     }
 
     pub async fn send_video(&self, data: &[u8], id: u32, flags: u8) -> Result<()> {
+        self.send_counted(data, id, flags, &mut 0).await
+    }
+
+    /// Count admitted chunks, including partial frames if the caller times out.
+    pub async fn send_counted(
+        &self,
+        data: &[u8],
+        id: u32,
+        flags: u8,
+        queued: &mut u64,
+    ) -> Result<()> {
         for packet in video::packetize(data, id, flags, self.limit)? {
             self.conn.send_datagram_wait(packet).await?;
+            *queued += 1;
         }
         Ok(())
     }

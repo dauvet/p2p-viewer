@@ -8,3 +8,7 @@ protocol = { path = "../../crates/protocol" }
 core-net = { path = "../../crates/core-net" }
 tokio = { workspace = true }
 tracing = { workspace = true }
+anyhow = "1"
+
+[build-dependencies]
+cc = "1"

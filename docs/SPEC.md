@@ -85,13 +85,93 @@ Only 10 Mbps at 30 and 60 FPS met all proposed screening thresholds (drop <1%, u
 - [x] Compare shared and secondary QUIC input connections on one UDP port, bound to a single PIN pairing.
 - [x] Generate overlapping 125/500/1000 Hz mouse datagrams and 50 Hz reliable key probes. Record RTT, dispatch lag, skipped slots and unreturned probes separately.
 - [x] Export event CSV and JSON metrics, apply explicit eligibility criteria and rank results per polling rate.
-- [ ] Validate at 50 Mbps / 60 FPS on physical Wi-Fi, repeat at 25 Mbps and verify repeatability before adopting a transport change.
+- [x] Run the short physical Wi-Fi comparison at 50 Mbps / 60 FPS and 125 Hz.
+- [x] Compare 50 and 25 Mbps at 125/500/1000 Hz in the full OP12 matrix.
+- [ ] Repeat matched trials with interleaved idle controls before adopting a transport change.
+
+**OP12 short run, direct IPv4** — 2 s per case, 125 Hz mouse and 50 Hz keyboard. All 3,850 scheduled events had timely replies. All ten loaded cases completed 120/120 frames and delivered 50 Mbps each. No case met the proposed thresholds. Even without video, mouse and keyboard p95 exceeded 10 ms.
+
+| Case | Pacing | Input connection | Mouse p95 ms | Key p95 ms | Mouse p99 ms | Key p99 ms | Assembly p95 ms |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | Idle | Shared | 10.70 | 12.74 | 15.56 | 15.53 | n/a |
+| 2 | Burst | Shared | 18.03 | 15.05 | 29.27 | 29.22 | 13.51 |
+| 3 | Burst | Dual | 13.44 | 13.89 | 18.52 | 17.36 | 14.08 |
+| 4 | Group32 | Dual | 13.92 | 12.38 | 18.90 | 14.91 | 14.38 |
+| 5 | Group32 | Shared | 13.48 | 11.77 | 26.98 | 20.76 | 12.82 |
+| 6 | Group16 | Shared | 13.66 | 12.47 | 17.70 | 13.57 | 14.54 |
+| 7 | Group16 | Dual | 12.81 | 15.43 | 22.55 | 19.95 | 13.31 |
+| 8 | Group8 | Dual | 14.97 | 14.91 | 32.45 | 19.41 | 15.20 |
+| 9 | Group8 | Shared | 14.20 | 12.65 | 22.20 | 17.04 | 15.27 |
+| 10 | Adaptive | Shared | 13.83 | 13.33 | 20.59 | 16.03 | 13.72 |
+| 11 | Adaptive | Dual | 14.70 | 13.48 | 23.60 | 17.55 | 12.05 |
+
+Group32 shared had the lowest worst-channel p95 (13.48 ms versus 18.03 ms for shared burst), but both p99 values exceeded 20 ms. Group16 shared kept both p99 values below 20 ms with a similar worst-channel p95 (13.66 ms). Retest both candidates. No default changed.
+
+**OP12 full Wi-Fi matrix — direct IPv4, 60 FPS, 5 seconds per case.** Each run has 3 idle and 30 loaded cases. CSV and JSON agree across 195,250 scheduled events. No loaded case passed both input p95 targets. Reported drops reconcile with sender counters. All fully queued frames were assembled.
+
+| Mbps | Complete frames | Queue skips | Late skips | Partial frames | Assembly p95 <10 ms | Dual wins on input |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 8880/9000 | 110 | 1 | 9 | 0/30 | 7/15 |
+| 25 | 8974/9000 | 21 | 1 | 4 | 6/30 | 9/15 |
+
+The table below minimizes the higher of mouse and key p95 within each rate. These are diagnostic candidates, not passing configurations.
+
+| Mbps | Hz | Case | Pacing | Link | Mouse p95 ms | Key p95 ms | Assembly p95 ms | Complete frames |
+| ---: | ---: | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| 50 | 125 | 10 | Adaptive | Shared | 22.102 | 20.798 | 15.915 | 299/300 |
+| 50 | 500 | 22 | Adaptive | Shared | 17.151 | 17.273 | 14.243 | 300/300 |
+| 50 | 1000 | 25 | Burst | Dual | 19.578 | 19.080 | 14.200 | 300/300 |
+| 25 | 125 | 4 | Group32 | Dual | 11.641 | 13.369 | 12.266 | 300/300 |
+| 25 | 500 | 21 | Adaptive | Dual | 14.981 | 17.109 | 11.249 | 299/300 |
+| 25 | 1000 | 24 | Burst | Shared | 14.482 | 14.114 | 7.677 | 300/300 |
+
+At 25 Mbps only burst met the assembly threshold (both connection modes at all three rates). Keep shared burst as the 25 Mbps reference. At 50 Mbps retest shared adaptive alongside burst. The higher idle input p95 varied from 8.74 to 26.33 ms across rounds, so unreplicated differences cannot establish causality. No runtime defaults changed.
 
 ### Phase 2: Windows Capture & Hardware Encode (`native/win-hwenc`, `native/win-host`)
-- [ ] Implement DXGI Desktop Duplication in C++20.
-- [ ] Pipe `ID3D11Texture2D` directly to NVENC/AMF/oneVPL (H.265/H.264 Annex-B, 0 B-frames, CBR, Intra-Refresh).
-- [ ] Expose C-ABI to `win-host` and stream encoded frames over `core-net`.
-- **DoD:** Stable 60/120fps capture & encode with < 5% CPU usage.
+
+- [x] Implement DXGI Desktop Duplication in C++20. Interactive capture confirmed at 2560x1440.
+- [x] Pass a D3D11 texture to AMD AMF for H.264 and HEVC Annex B with ultra-low latency, CBR, intra-refresh settings and IDR controls.
+- [x] Expose C-ABI to win-host and stream encoded frames over core-net with a paired CLI receiver.
+- [ ] Validate live desktop frame rate and LAN receipt on Windows and Mac. NVENC and Intel oneVPL remain unimplemented.
+- [ ] **DoD:** Stable 60/120fps capture & encode with < 5% CPU usage.
+
+#### AMD Radeon 780M � 2026-12-12
+
+[Build and test steps](../native/win-host/README.md). Release mode, 1080p GPU color pattern, 10 seconds, target 25 Mbps. CPU is process utilization normalized by available logical processors.
+
+| Codec | Frames | FPS | p95 encode ms | Max ms | CPU | Actual Mbps |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| H.264 | 600 | 60.00 | 2.939 | 27.551 | 0.14% | 1.21 |
+| HEVC | 1200 | 120.00 | 3.104 | 20.796 | 0.15% | 1.61 |
+
+Both runs had individual frames above the frame budget. Separate five-second paired Windows loopback tests assembled 301 AVC and 601 HEVC frames with zero observed gaps and zero sender drops. ffprobe decoded 65 frames per codec with only I/P pictures including a forced IDR and a bitrate change. Effective intra-refresh distribution has not been measured.
+
+The execution session returned E_ACCESSDENIED (0x80070005) at DuplicateOutput. Pattern runs bypass desktop acquisition and cannot establish actual desktop FPS, 25 Mbps LAN performance or Phase 2 completion.
+
+#### Interactive DXGI at 2560x1440
+
+| Source | Codec and target | Frames | FPS | Encode p95 ms | Normalized CPU | Mbps |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 30.00 s | AVC 60 | 1486 | 49.53 | 6.785 | 0.25% | 18.34 |
+| Desktop, 30.01 s | HEVC 120 | 1530 | 50.98 | 6.917 | 0.30% | 10.11 |
+| Color pattern, 10 s | AVC 60 | 600 | 60.00 | 4.191 | 0.20% | 2.03 |
+| Color pattern, 10 s | HEVC 120 | 1200 | 120.00 | 4.079 | 0.62% | 2.70 |
+
+Local tests only. Both desktop runs meet the CPU target and miss the FPS target. Each pattern run exceeded its encode budget once. The patterns bypass DXGI and are easier to compress. Desktop update cadence and capture wait were not measured in the original runs.
+
+### Phase 2.1 - Paired real video benchmark
+
+- [x] Cap the capture and AMF clocks at the rounded DXGI refresh rate when available. Exclude pointer-only events from encoded frames.
+- [x] Compare AVC and HEVC on one paired connection, 60 FPS requested, native display resolution, 25 Mbps initial target, 300 seconds per codec.
+- [x] Measure complete frames, application datagram delivery, arrival jitter, IDR recovery and concurrent reliable input echo. Write live.json and per-codec frame and input CSVs.
+- [ ] Confirm both cases on a moving 2560x1440 desktop over Windows to Mac Wi-Fi without disconnects. Targets per case are at least 59 encoded FPS, encode p95 below 5 ms, normalized host CPU below 5%, at least 99.5% complete frames and input RTT p95 below 10 ms. Check timeouts and outstanding IDRs separately.
+
+Windows AMF 1440p color pattern over paired loopback, 30 seconds each. This is a transport and reporting check. Pattern rates were only 2.15 and 1.49 Mbps.
+
+| Codec | Complete | Missing datagrams | Encode p95 ms | Input p95 ms | IDR probe ms | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AVC | 1800/1800 | 0/7453 | 4.213 | 1.470 | 17.264 | 0.60% |
+| HEVC | 1800/1800 | 0/5336 | 4.411 | 1.260 | 16.150 | 0.42% |
 
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
 - [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.

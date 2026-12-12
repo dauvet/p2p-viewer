@@ -1,14 +1,20 @@
 #pragma once
 #include <stdint.h>
-#include <stddef.h>
-
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// Phase 2: DXGI Desktop Duplication + Hardware Encoder C-ABI
 typedef struct HwEncContext HwEncContext;
-
+// Single-threaded. Diagnostic strings are valid until the next call on this thread.
+const char* hw_error(void);
+// pattern: 0 desktop, 1 synthetic 1080p, 2 synthetic 1440p.
+HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern);
+typedef struct HwStats {
+    uint32_t width, height, fps, pointer_only, merged, timeouts;
+} HwStats;
+HwStats hw_stats(const HwEncContext*);
+// 0 means unchanged desktop, -1 means error. Compressed bytes valid until next call.
+int hw_next(HwEncContext*, int idr, uint32_t mbps, const uint8_t** data, uint32_t* len, uint32_t* encode_us);
+void hw_close(HwEncContext*);
 #ifdef __cplusplus
 }
 #endif

@@ -46,6 +46,8 @@ async fn main() -> Result<()> {
     let mut target = args.next().unwrap_or_else(|| "auto".into());
     if target == "--help" {
         println!("client_cli [auto|IPv4:port] [samples=500] [bytes=64]");
+        println!("client_cli live [auto|IPv4:port]");
+        println!("client_cli receive [auto|IPv4:port] [seconds=30]");
         println!("client_cli benchmark [auto|IPv4:port] [samples=200] [bytes=64,512,1100] [gap_ms=0,1,5,10,16]");
         println!("client_cli stress [auto|IPv4:port] [Mbps=50] [FPS=60] [seconds=10]\nclient_cli stress auto all [seconds=10]");
         println!("client_cli optimize [auto|IPv4:port] [seconds=5] [all|125|500|1000] [Mbps=50]");
@@ -54,16 +56,30 @@ async fn main() -> Result<()> {
     let benchmark = target == "benchmark";
     let stress = target == "stress";
     let optimize = target == "optimize";
-    if benchmark || stress || optimize {
+    let receive = target == "receive";
+    let live = target == "live";
+    if benchmark || stress || optimize || receive || live {
         target = args.next().unwrap_or_else(|| "auto".into());
     }
     enum Command {
         Optimize(suite::optimize::Plan),
         Stress(suite::stress::Plan),
         Benchmark(suite::Plan),
+        Live,
+        Receive(u64),
         Ping(u32, usize),
     }
-    let command = if optimize {
+    let command = if live {
+        ensure!(args.next().is_none(), "duration is set by win-host");
+        Command::Live
+    } else if receive {
+        let secs = args.next().unwrap_or_else(|| "30".into()).parse()?;
+        ensure!(
+            (1..=3600).contains(&secs) && args.next().is_none(),
+            "expected 1..3600 seconds"
+        );
+        Command::Receive(secs)
+    } else if optimize {
         Command::Optimize(suite::optimize::Plan::parse(args)?)
     } else if stress {
         Command::Stress(suite::stress::Plan::parse(args)?)
@@ -120,6 +136,8 @@ async fn main() -> Result<()> {
         Command::Optimize(plan) => plan.run(&session, &ep, &dir, target == "auto").await,
         Command::Stress(plan) => plan.run(&session, &dir, target == "auto").await,
         Command::Benchmark(plan) => plan.run(&session, &dir, target == "auto").await,
+        Command::Live => core_net::live::run(&session, &dir).await,
+        Command::Receive(secs) => receive_video(&session, secs).await,
         Command::Ping(count, size) => ping(&session, count, size).await,
     };
     session.close();
@@ -168,5 +186,58 @@ async fn ping(session: &core_net::Session, count: u32, size: usize) -> Result<()
         samples.iter().filter(|&&ms| ms < 2.0).count(),
         count
     );
+    Ok(())
+}
+
+async fn receive_video(session: &core_net::Session, secs: u64) -> Result<()> {
+    use tokio::time::{timeout_at, Instant};
+    let mut state = core_net::video::Depacketizer::default();
+    let mut start = None;
+    let mut deadline = Instant::now() + Duration::from_secs(10);
+    let (mut frames, mut bytes, mut keys, mut gaps, mut next) = (0u64, 0usize, 0u64, 0u64, 0u32);
+    loop {
+        let frame = match timeout_at(deadline, session.recv_video(&mut state)).await {
+            Err(_) => break,
+            Ok(Err(e)) if frames > 0 && session.disconnected() => {
+                println!("Host closed: {e}");
+                break;
+            }
+            Ok(r) => r?,
+        };
+        let first = &frame.chunks[0];
+        ensure!(
+            first.starts_with(&[0, 0, 1]) || first.starts_with(&[0, 0, 0, 1]),
+            "invalid Annex B prefix"
+        );
+        if start.is_none() {
+            println!(
+                "Receiving {} (no decoding or recording)",
+                if frame.flags & 2 != 0 {
+                    "HEVC"
+                } else {
+                    "H.264"
+                }
+            );
+            let now = Instant::now();
+            start = Some(now);
+            deadline = now + Duration::from_secs(secs);
+        }
+        gaps += u64::from(frame.id.wrapping_sub(next));
+        next = frame.id.wrapping_add(1);
+        bytes += frame.chunks.iter().map(|c| c.len()).sum::<usize>();
+        frames += 1;
+        keys += u64::from(frame.flags & 1);
+    }
+    let elapsed = start
+        .context("no complete video frame within 10s")?
+        .elapsed()
+        .as_secs_f64()
+        .max(0.001);
+    println!(
+        "{elapsed:.2}s | complete {frames} | gaps {gaps} | IDR {keys} | {:.2} fps | {:.2} Mbps",
+        frames as f64 / elapsed,
+        bytes as f64 * 8e-6 / elapsed
+    );
+    ensure!(keys > 0, "no complete IDR received");
     Ok(())
 }

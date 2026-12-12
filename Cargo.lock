@@ -1196,6 +1196,8 @@ dependencies = [
 name = "win-host"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "cc",
  "core-net",
  "protocol",
  "tokio",

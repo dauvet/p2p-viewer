@@ -66,3 +66,15 @@ LK12 is available only after primary PIN pairing. The client sends ASCII LK12 an
 Each case uses a fresh primary bidirectional stream. Request bytes are ASCII OP12, case ID, Mbps, seconds, pacing index and dual flag (five u8 fields), then FIN. The host replies OP12, followed at completion by ST01 sender metrics and FIN. Pacing indices 0–4 are burst, 32, 16, 8 and adaptive. FPS is fixed at 60. Video always uses the primary connection. Input uses primary when the flag is 0 and secondary when it is 1.
 
 A mouse request is a 20-byte MouseMove datagram with two signed big-endian i32 deltas. The frame ID carries the probe ID. A keyboard request is a reliable uni-stream with a big-endian u32 probe ID and the existing 3-byte key event, followed by FIN. Replies echo the same bytes on the corresponding transport. Each channel uses a separate sequence with the case ID in the top byte. Duplicate and unrelated replies are ignored. Probes are only echoed and never delivered to an OS input API.
+
+## 8. Paired desktop video
+
+The dedicated win-host sends video only after the standard successful pairing. No diagnostic opcode is required. Each ID identifies one encoded Annex B access unit. The first ID is zero. Sender drops consume an ID. IDR frames carry codec headers. Bit 0 marks H.264 NAL type 5 or HEVC type 19 or 20. Bit 1 selects HEVC. Receivers request refresh using control opcode 0x04. This mode has no audio, input injection or clipboard handling.
+
+## 9. Paired real video diagnostics (RV21)
+
+After PIN acceptance the live client opens a bidirectional stream and writes RV21. The host replies with RV21, seconds per codec (big-endian u16, 1 to 3600) and a u8 pattern flag (0 desktop, 1 synthetic). Each encoder is initialized before its start byte (0 AVC then 1 HEVC). The frame ID high bit identifies the case, and the low 31 bits count encoded frames from zero. Normal Annex B and RequestIDR framing applies.
+
+The client sends wheel probes at 20 ms intervals with the same high bit and a separate sequence. The host echoes the events on reliable uni-streams without injecting them. The client skips missed ticks, counts unanswered probes after 250 ms as timeouts and excludes them from RTT percentiles. A probe after complete frame 30 requests an extra IDR if no gap recovery is active.
+
+After each case the host sends a big-endian u32 byte count followed by up to 4096 bytes of JSON sender metrics on the original stream. The client drains datagrams for 300 ms and writes 0x01 after persisting the case. After both cases the client finishes its write side. The host sends 0x02 and FIN. Datagrams from a different case are ignored. Neither side records video.

@@ -1,0 +1,80 @@
+# Phase 2 · Windows AMF host
+
+Run in an unlocked interactive Windows session with an active unrotated AMD display, the AMD driver, Rust MSVC x64, Visual C++ and the Windows SDK. Cargo compiles the C++20 static library. The AMF headers under ../win-hwenc/vendor/amf are the required subset of [AMD AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0/amf/public/include), including the original license. The runtime is loaded from System32. There is no CPU fallback.
+
+## Local verification
+
+From the repository root in PowerShell, run the following while a high-motion video or animation fills the first active AMD output. Use a 120 Hz or faster display and source for the 120 FPS run. When DXGI reports a refresh rate, capture and AMF use the lower of requested FPS and rounded Hz. Cursor-only events are counted and released without encoding. A static desktop generates fewer DXGI events. The host does not repeat old frames to inflate FPS.
+
+~~~powershell
+.\scripts\build-win.ps1
+.\target\release\win-host.exe bench 60 h264 30
+.\target\release\win-host.exe bench 120 hevc 30
+~~~
+
+Benchmark mode never listens on the network or records the desktop. A failure at DuplicateOutput with 0x80070005 means the process lacks access to the current desktop. Run directly from a local user terminal on the unlocked desktop. Restart after a display mode change or lost duplication session.
+
+To isolate the driver and codec, substitute pattern1440 for bench at 2560x1440, or pattern for 1920x1080. Each uses a changing GPU color surface with low spatial complexity. The encoded rate can be far below the target. To check the stream with ffprobe on PATH run the following.
+
+~~~powershell
+cargo test --locked -p win-host amf_bitstreams -- --ignored
+~~~
+
+## Paired LAN test
+
+Stop the previous diagnostic listener on UDP 45321 or select another port as the final host argument. The old host_diag.exe firewall rule does not cover win-host.exe. If necessary, run the following in an elevated terminal after checking the Mac IP, network interface and program path. Remove the test rule when done.
+
+~~~powershell
+New-NetFirewallRule -Name P2PViewer-AMF-Test -DisplayName "P2P Viewer AMF test" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 45321 -InterfaceAlias "Wi-Fi" -RemoteAddress 192.168.88.111 -Program (Resolve-Path .\target\release\win-host.exe).Path -Profile Public,Private
+~~~
+
+Start one session from an ordinary Windows terminal. Use test-stream instead of serve for a GPU pattern without desktop access. Only share a desktop you intend the paired peer to see. Ctrl+C stops the host.
+
+~~~powershell
+.\target\release\win-host.exe serve 60 h264 35
+~~~
+
+From the same source revision on macOS run:
+
+~~~sh
+cargo run --release --locked -p core-net --example client_cli -- receive 192.168.88.102:45321 30
+~~~
+
+Compare fingerprints before accepting and enter the one-use PIN. The client discards assembled frames after checking Annex B prefixes and counting bytes, IDRs and missing IDs. Gaps exclude any missing tail after the last complete frame. The client does not decode, display or save the desktop. Use auto instead of the address to test mDNS.
+
+~~~powershell
+Remove-NetFirewallRule -Name P2PViewer-AMF-Test
+~~~
+
+## Metrics and limits
+
+Capture holds one DXGI surface through AMF output. Encode timing begins after acquisition and ends when compressed bytes are ready. Process CPU includes all threads, normalized by available logical CPUs, with the one-core figure also printed. Compare local and paired results separately. Neither measures glass-to-glass latency.
+
+Video uses one paired QUIC connection, starting at 25 Mbps CBR. The host skips frames above one average frame of queued data and stops sending remaining chunks after a one-frame timeout. Local drops force a fresh IDR. The rate target falls by 20% on sustained pressure (500 ms cooldown, 10 Mbps floor) and recovers by 1 Mbps every three seconds without a reduction. A client RequestIDR takes effect on the next available frame. This controller observes sender pressure only. A periodic IDR also refreshes codec headers every 60 or 120 encoded frames.
+
+For desktop runs, DXGI mode shows the reported output refresh rate when available. Acquired includes pointer-only events. Merged updates count additional accumulated frames per acquisition. Timeouts mean no frame was returned within the wait interval. Total wait includes timeouts. Late starts and skipped slots measure scheduling delays and can overlap with slow acquisition or encoding. Sender drops only concern network transmission and are always zero in bench mode.
+
+## Phase 2.1 paired comparison
+
+Use the same firewall setup as above. On Windows, run the following in an unlocked interactive desktop. Leave the same looping high-motion scene visible throughout both cases. The first active AMD display is captured at its native size. Confirm the CLI reports 2560x1440 and 60 Hz.
+
+~~~powershell
+.\target\release\win-host.exe live 300
+~~~
+
+Use live-pattern instead of live to exercise the transport with generated 1440p colors. The default duration is 300 seconds per codec. A short smoke test can use live 15. A second optional number sets the UDP port.
+
+On Mac, run from the matching source tree and pair once.
+
+~~~sh
+cargo run --locked --release -p core-net --example client_cli -- live 192.168.88.102:45321
+~~~
+
+The client prints its report directory under ~/.p2p-viewer (or P2P_VIEWER_DIR). Each completed case updates live.json and saves CODEC-frames.csv and CODEC-input.csv. A full run has two JSON entries and four CSVs. A missing second entry means the run is incomplete.
+
+- Complete percentage divides reassembled frames by all encoded frames, including sender drops and missing tail frames.
+- Datagram loss compares application chunks admitted to Quinn with chunks received by the drain deadline. It includes late or locally discarded chunks. It does not isolate radio loss.
+- Jitter is the p95 absolute difference between consecutive complete-frame arrival intervals and the nominal frame period, including gaps.
+- IDR probe time and gap recovery measure time from request to the next complete IDR. Periodic or already in-flight IDRs can also satisfy a request. An empty recovery list means no completed gap recovery was observed.
+- Input CSV blank RTT indicates a timeout. Compare sent counts with 50 probes per second to detect skipped ticks. RTT measures synthetic reliable wheel echoes, excluding OS input and rendering.
+- The automated verdict also requires no timed-out probes, an IDR and no pending recovery. Synthetic and short cases are diagnostic only. Neither the verdict nor the CLI validates picture quality or glass-to-glass latency.

@@ -1,0 +1,454 @@
+use anyhow::{bail, ensure, Context, Result};
+use core_net::live::{Host, Sender};
+use core_net::{discovery::Discovery, stress::Meter, Session};
+use std::{
+    ffi::{c_char, c_void, CStr},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+extern "C" {
+    fn hw_open(fps: u32, mbps: u32, hevc: i32, pattern: i32) -> *mut c_void;
+    fn hw_stats(ctx: *const c_void) -> HwStats;
+    fn hw_error() -> *const c_char;
+    fn hw_next(
+        ctx: *mut c_void,
+        idr: i32,
+        mbps: u32,
+        data: *mut *const u8,
+        len: *mut u32,
+        us: *mut u32,
+    ) -> i32;
+    fn hw_close(ctx: *mut c_void);
+}
+
+#[derive(Clone, Copy)]
+#[repr(i32)]
+enum Source {
+    Desktop = 0,
+    Pattern1080 = 1,
+    Pattern1440 = 2,
+}
+
+#[repr(C)]
+struct HwStats {
+    width: u32,
+    height: u32,
+    fps: u32,
+    pointer_only: u32,
+    merged: u32,
+    timeouts: u32,
+}
+
+struct Encoder(*mut c_void);
+fn error() -> anyhow::Error {
+    // Native diagnostics live in a NUL-terminated thread-local buffer.
+    anyhow::anyhow!(
+        "{}",
+        unsafe { CStr::from_ptr(hw_error()) }.to_string_lossy()
+    )
+}
+impl Encoder {
+    fn stats(&self) -> HwStats {
+        // The context is owned by this encoder and remains on the calling thread.
+        unsafe { hw_stats(self.0) }
+    }
+    fn open(fps: u32, hevc: bool, source: Source) -> Result<Self> {
+        let ctx = unsafe { hw_open(fps, 25, hevc.into(), source as i32) };
+        if ctx.is_null() {
+            return Err(error());
+        }
+        Ok(Self(ctx))
+    }
+    fn next(&mut self, idr: bool, rate: u32) -> Result<Option<(&[u8], u32)>> {
+        let (mut data, mut len, mut us) = (std::ptr::null(), 0, 0);
+        // The exclusive borrow keeps the AMF buffer alive through the send.
+        match unsafe { hw_next(self.0, idr.into(), rate, &mut data, &mut len, &mut us) } {
+            1 => Ok(Some((
+                unsafe { std::slice::from_raw_parts(data, len as usize) },
+                us,
+            ))),
+            0 => Ok(None),
+            _ => Err(error()),
+        }
+    }
+}
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        unsafe { hw_close(self.0) }
+    }
+}
+
+fn flags(data: &[u8], hevc: bool) -> Result<u8> {
+    ensure!(
+        data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1]),
+        "expected Annex B"
+    );
+    let key = data.windows(4).any(|n| {
+        n[..3] == [0, 0, 1]
+            && if hevc {
+                matches!((n[3] >> 1) & 63, 19 | 20)
+            } else {
+                n[3] & 31 == 5
+            }
+    });
+    Ok(u8::from(key) | u8::from(hevc) << 1)
+}
+
+pub async fn run() -> Result<()> {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap_or_default();
+    if !matches!(
+        mode.as_str(),
+        "bench" | "serve" | "pattern" | "pattern1440" | "test-stream" | "live" | "live-pattern"
+    ) {
+        println!("win-host live|live-pattern [seconds_per_codec=300] [port=45321]");
+        println!("win-host bench|serve|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
+        return Ok(());
+    }
+    let live = matches!(mode.as_str(), "live" | "live-pattern");
+    let fps = if live {
+        60
+    } else {
+        args.next().unwrap_or_else(|| "60".into()).parse::<u32>()?
+    };
+    let hevc = match (if live { None } else { args.next() }).as_deref() {
+        None | Some("h264") => false,
+        Some("hevc") => true,
+        _ => bail!("expected h264 or hevc"),
+    };
+    let secs = args
+        .next()
+        .unwrap_or_else(|| if live { "300" } else { "30" }.into())
+        .parse::<u64>()?;
+    let port = args
+        .next()
+        .unwrap_or_else(|| "45321".into())
+        .parse::<u16>()?;
+    ensure!(
+        matches!(fps, 60 | 120) && (1..=3600).contains(&secs) && args.next().is_none(),
+        "expected 60 or 120 FPS and 1..3600 seconds"
+    );
+    let source = match mode.as_str() {
+        "pattern" | "test-stream" => Source::Pattern1080,
+        "pattern1440" | "live-pattern" => Source::Pattern1440,
+        _ => Source::Desktop,
+    };
+    if matches!(mode.as_str(), "bench" | "pattern" | "pattern1440") {
+        return capture(None, fps, hevc, secs, source, None, &AtomicBool::new(true)).await;
+    }
+    let (ep, hash) = core_net::host(&core_net::state_dir()?, port)?;
+    let port = ep.local_addr()?.port();
+    let label = if matches!(mode.as_str(), "test-stream" | "live-pattern") {
+        "GPU pattern"
+    } else {
+        "first active AMD desktop"
+    };
+    let total = if live { secs * 2 } else { secs };
+    println!(
+        "Sharing {label} after PIN pairing for {total}s of capture | UDP {port}\nSHA-256 {hash}"
+    );
+    let _mdns = Discovery::new()
+        .and_then(|d| {
+            d.advertise(&format!("p2p-{}", &hash[..12]), port)?;
+            Ok(d)
+        })
+        .map_err(|e| eprintln!("mDNS: {e}, use IP"))
+        .ok();
+    let c = ep.accept().await.context("endpoint closed")?.await?;
+    let addr = c.remote_address();
+    let session = Arc::new(
+        core_net::accept(c, |pin| {
+            println!(
+                "{addr} | PIN {} (one use, 60s)",
+                String::from_utf8_lossy(&pin)
+            )
+        })
+        .await?,
+    );
+    println!("Sharing {label} with {addr}. Ctrl+C to stop.");
+    let result = async {
+        let mut channel = if live {
+            Some(Host::accept(&session, secs, mode == "live-pattern").await?)
+        } else {
+            None
+        };
+        let refresh = Arc::new(AtomicBool::new(true));
+        let request = refresh.clone();
+        let s = session.clone();
+        tokio::spawn(async move {
+            while let Ok(protocol::ControlMessage::RequestIDR) = s.recv_control().await {
+                request.store(true, Ordering::Relaxed);
+            }
+            s.close();
+        });
+        if live {
+            let s = session.clone();
+            tokio::spawn(async move {
+                while let Ok(probe @ protocol::InputEvent::MouseWheel { .. }) = s.recv_input().await
+                {
+                    if s.send_input(&probe).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        capture(
+            Some(&session),
+            fps,
+            hevc,
+            secs,
+            source,
+            channel.as_mut(),
+            &refresh,
+        )
+        .await?;
+        if live {
+            capture(
+                Some(&session),
+                fps,
+                true,
+                secs,
+                source,
+                channel.as_mut(),
+                &refresh,
+            )
+            .await?;
+        }
+        if let Some(ch) = channel {
+            ch.complete().await?;
+        }
+        Ok(())
+    }
+    .await;
+    session.close();
+    ep.wait_idle().await;
+    result
+}
+
+async fn capture(
+    session: Option<&Session>,
+    fps: u32,
+    hevc: bool,
+    secs: u64,
+    source: Source,
+    mut channel: Option<&mut Host>,
+    refresh: &AtomicBool,
+) -> Result<()> {
+    let mut encoder = Encoder::open(fps, hevc, source)?;
+    let fps = encoder.stats().fps;
+    let capacity = session.map_or(0, Session::video_space);
+    let mut queued = 0;
+    let base = if let Some(ch) = channel.as_mut() {
+        ch.start(hevc).await?;
+        if hevc {
+            1 << 31
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let mut times = Vec::new();
+    let (mut bytes, mut drops, mut keys) = (0usize, 0, 0);
+    let mut rate = 25;
+    let mut changed = Instant::now();
+    let meter = Meter::start();
+    let start = Instant::now();
+    let period = Duration::from_secs_f64(1. / fps as f64);
+    let mut due = start;
+    let mut slot = 0u64;
+    let mut skipped = 0u64;
+    let mut late = 0u64;
+    let mut idr = true;
+    while start.elapsed() < Duration::from_secs(secs) {
+        if session.as_ref().is_some_and(|s| s.disconnected()) {
+            break;
+        }
+        if due >= start + Duration::from_secs(secs) {
+            std::thread::sleep(
+                (start + Duration::from_secs(secs)).saturating_duration_since(Instant::now()),
+            );
+            break;
+        }
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        if due.elapsed() >= period {
+            late += 1;
+        }
+        slot += 1;
+        due = start + Duration::from_secs_f64(slot as f64 / fps as f64);
+        if Instant::now().saturating_duration_since(due) > period {
+            let previous = slot;
+            slot = (start.elapsed().as_secs_f64() * fps as f64).ceil() as u64;
+            skipped += slot - previous;
+            due = start + Duration::from_secs_f64(slot as f64 / fps as f64);
+        }
+        idr |= refresh.swap(false, Ordering::Relaxed);
+        let Some((data, us)) = encoder.next(idr, rate)? else {
+            continue;
+        };
+        let flags = flags(data, hevc)?;
+        ensure!(!idr || flags & 1 != 0, "AMF did not emit requested IDR");
+        idr = false;
+        keys += usize::from(flags & 1);
+        let id = times.len() as u32;
+        times.push(us);
+        bytes += data.len();
+        if let Some(s) = &session {
+            let free = s.video_space();
+            let backlog = capacity.saturating_sub(free);
+            let budget = rate as usize * 125000 / fps as usize;
+            let sent = if backlog > budget {
+                false
+            } else {
+                match tokio::time::timeout(
+                    period,
+                    s.send_counted(data, base | id, flags, &mut queued),
+                )
+                .await
+                {
+                    Ok(Err(_)) if s.disconnected() => break,
+                    Ok(r) => {
+                        r?;
+                        true
+                    }
+                    Err(_) => false,
+                }
+            };
+            if !sent {
+                drops += 1;
+                idr = true;
+                if changed.elapsed() >= Duration::from_millis(500) {
+                    rate = (rate * 4 / 5).max(10);
+                    changed = Instant::now();
+                }
+            } else if rate < 25 && changed.elapsed() >= Duration::from_secs(3) {
+                rate += 1;
+                changed = Instant::now();
+            }
+        }
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    println!("Scheduler starts late by >=1 frame {late} | slots skipped {skipped}");
+    let cpu = meter.finish().cpu_pct_one_core;
+    ensure!(
+        !times.is_empty(),
+        "no frames, move a window on the active display"
+    );
+    times.sort_unstable();
+    let n = times.len();
+    let over = times
+        .iter()
+        .filter(|&&us| u64::from(us) * u64::from(fps) > 1_000_000)
+        .count();
+    println!(
+        "Encode over {:.3} ms budget: {over}/{n}",
+        period.as_secs_f64() * 1000.
+    );
+    println!("{elapsed:.2}s | encoded {n} ({:.2} fps) | {:.2} Mbps | IDR {keys} | sender drops {drops} | final target {rate} Mbps",n as f64/elapsed,bytes as f64*8e-6/elapsed);
+    println!(
+        "Encode p50/p95/max {:.3}/{:.3}/{:.3} ms",
+        times[n / 2] as f64 / 1000.,
+        times[(n * 95).div_ceil(100) - 1] as f64 / 1000.,
+        times[n - 1] as f64 / 1000.
+    );
+    let normalized =
+        cpu.map(|v| v / std::thread::available_parallelism().map_or(1, usize::from) as f64);
+    if let Some(ch) = channel {
+        let hw = encoder.stats();
+        ch.finish(&Sender {
+            width: hw.width,
+            height: hw.height,
+            target_fps: fps,
+            elapsed,
+            encoded: n,
+            bytes,
+            queued,
+            drops,
+            keys,
+            cpu_pct: normalized,
+            encode_p95_ms: times[(n * 95).div_ceil(100) - 1] as f64 / 1000.,
+            pointer_only: hw.pointer_only,
+            merged: hw.merged,
+            timeouts: hw.timeouts,
+            late,
+            skipped,
+            over_budget: over,
+            final_mbps: rate,
+        })
+        .await?;
+    }
+    if let Some(cpu) = cpu {
+        println!(
+            "Process CPU {:.2}% normalized | {cpu:.2}% of one core",
+            cpu / std::thread::available_parallelism()?.get() as f64
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn annex_b_flags() {
+        assert_eq!(flags(&[0, 0, 0, 1, 0x67, 0, 0, 1, 0x65], false).unwrap(), 1);
+        assert_eq!(flags(&[0, 0, 1, 40], true).unwrap(), 3);
+        assert_eq!(flags(&[0, 0, 1, 2], true).unwrap(), 2);
+        assert!(flags(&[0, 0, 2, 5], false).is_err());
+    }
+    #[test]
+    #[ignore = "requires AMD hardware, AMF and ffprobe on PATH"]
+    fn amf_bitstreams() -> Result<()> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        for hevc in [false, true] {
+            let mut enc = Encoder::open(60, hevc, Source::Pattern1080)?;
+            let mut stream = Vec::new();
+            for i in 0..65 {
+                let request = i == 0 || i == 33;
+                let (frame, _) = enc
+                    .next(request, if i < 20 { 25 } else { 20 })?
+                    .context("missing GPU pattern")?;
+                let header = flags(frame, hevc)?;
+                if request {
+                    assert_eq!(header & 1, 1);
+                }
+                stream.extend_from_slice(frame);
+            }
+            let mut probe = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-f",
+                    if hevc { "hevc" } else { "h264" },
+                    "-show_entries",
+                    "frame=pict_type",
+                    "-of",
+                    "csv=p=0",
+                    "pipe:0",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            probe.stdin.take().unwrap().write_all(&stream)?;
+            let out = probe.wait_with_output()?;
+            ensure!(
+                out.status.success() && out.stderr.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let types = String::from_utf8(out.stdout)?;
+            let frames: Vec<_> = types.lines().filter(|s| !s.is_empty()).collect();
+            assert_eq!(frames.len(), 65);
+            assert!(frames.iter().all(|s| s.starts_with(['I', 'P'])));
+        }
+        Ok(())
+    }
+}
