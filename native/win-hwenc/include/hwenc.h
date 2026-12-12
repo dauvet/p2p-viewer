@@ -7,7 +7,7 @@ typedef struct HwEncContext HwEncContext;
 // Single-threaded. Diagnostic strings are valid until the next call on this thread.
 const char* hw_error(void);
 // pattern: 0 desktop, 1 synthetic 1080p, 2 synthetic 1440p.
-HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern);
+HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern, int adaptive_gop);
 typedef struct HwStats {
     uint32_t width, height, fps, pointer_only, merged, timeouts;
 } HwStats;

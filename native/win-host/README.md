@@ -78,3 +78,34 @@ The client prints its report directory under ~/.p2p-viewer (or P2P_VIEWER_DIR). 
 - IDR probe time and gap recovery measure time from request to the next complete IDR. Periodic or already in-flight IDRs can also satisfy a request. An empty recovery list means no completed gap recovery was observed.
 - Input CSV blank RTT indicates a timeout. Compare sent counts with 50 probes per second to detect skipped ticks. RTT measures synthetic reliable wheel echoes, excluding OS input and rendering.
 - The automated verdict also requires no timed-out probes, an IDR and no pending recovery. Synthetic and short cases are diagnostic only. Neither the verdict nor the CLI validates picture quality or glass-to-glass latency.
+
+## Phase 2.2 H.264 input latency comparison
+
+Use the same Wi-Fi firewall rule, same unlocked display, and identical looping high-motion content across the eight trials. Stop any earlier listener. In PowerShell run the following.
+
+~~~powershell
+.\scripts\build-win.ps1
+.\target\release\win-host.exe tune 30
+~~~
+
+From the matching checkout on macOS run the following.
+
+~~~sh
+git pull --ff-only
+cargo run --release --locked -p core-net --example client_cli -- tune 192.168.88.102:45321
+~~~
+
+Check the fingerprint and pair once. Each trial has a 3-second idle measurement, then 30 seconds of desktop capture. Allow roughly 4.5 minutes for all eight. Both peers must support RV22. For a smoke test without desktop access, replace tune on Windows with tune-pattern. It generates simple 1440p colors with much smaller frames than a busy desktop.
+
+| Trial | Change from the H.264 baseline |
+| --- | --- |
+| baseline | RV21 sender, one-second GOP, shared QUIC, 25 Mbps initial target |
+| paced | Schedule IDR packets in groups of 32 across a 6 ms window, inside the existing one-frame deadline |
+| gop | Extend stable keyframe intervals from 1 to 2 to 4 seconds. Reset after forced refresh or sender drop |
+| priority | Check every 16 chunks and defer video briefly for a recent echo, using a 750 microsecond deadline. OS timing can overshoot |
+| rate | Require 3 drops within one second before reducing the target by about 10%, with a 500 ms cooldown. Restore 1 Mbps after 3 clean seconds, within 10 to 25 Mbps |
+| dual | Use a second TLS-bound QUIC connection for wheel probes on the same UDP endpoint |
+| combined | Apply pacing, GOP, priority and rate changes together |
+| combined-dual | Combined settings plus the separate input connection |
+
+Find tune.json, comparison.csv, and per-trial idle input, loaded input and frame CSVs in the printed tune-* folder. The JSON and comparison table are sufficient for a first review. Check for eight completed rows. A short or synthetic run cannot qualify for the five-minute verdict. Use tune 300 for a full run (about 41 minutes). Also check for missing probe samples against 50 Hz. A low RTT with falling FPS, many skipped probes or reduced bitrate is a tradeoff. Repeat before selecting a default. No decoded quality or presentation latency is measured.

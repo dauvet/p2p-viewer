@@ -38,7 +38,9 @@ struct HwEncContext {
     ComPtr<ID3D11RenderTargetView> view;
     ComPtr<ID3D11DeviceContext> immediate;
     uint32_t fps, rate, width, height;
-    int64_t index = 0;
+    bool adaptiveGop = false;
+    int64_t index = 0, lastIdr = 0;
+    uint32_t gopSeconds = 1;
 
     ~HwEncContext() {
         if (acquired || timeouts) {
@@ -142,7 +144,7 @@ struct HwEncContext {
             set(AMF_VIDEO_ENCODER_USAGE, AMF_VIDEO_ENCODER_USAGE_ULTRA_LOW_LATENCY);
             set(AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD, AMF_VIDEO_ENCODER_RATE_CONTROL_METHOD_CBR);
             set(AMF_VIDEO_ENCODER_B_PIC_PATTERN, amf_int64(0));
-            set(AMF_VIDEO_ENCODER_IDR_PERIOD, amf_int64(fps));
+            set(AMF_VIDEO_ENCODER_IDR_PERIOD, amf_int64(fps) * (adaptiveGop ? 4 : 1));
             set(AMF_VIDEO_ENCODER_INTRA_REFRESH_NUM_MBS_PER_SLOT, amf_int64(((w+15)/16 * ((h+15)/16)+fps-1)/fps));
         }
         set(hevc ? AMF_VIDEO_ENCODER_HEVC_FRAMESIZE : AMF_VIDEO_ENCODER_FRAMESIZE, AMFConstructSize(w,h));
@@ -195,7 +197,16 @@ struct HwEncContext {
         AM(context->CreateSurfaceFromDX11Native(texture.Get(), &input, nullptr));
         input->SetPts(index * 10000000 / fps);
         input->SetDuration(10000000 / fps);
-        if (idr || index % fps == 0) {
+        // Lengthen stable AVC runs. A refresh request or sender drop always wins.
+        if (adaptiveGop) {
+            if (idr) gopSeconds = 1;
+            else if (index - lastIdr >= gopSeconds * fps) {
+                idr = true;
+                if (gopSeconds < 4) gopSeconds *= 2;
+            }
+            if (idr) lastIdr = index;
+        }
+        if (idr || (!adaptiveGop && index % fps == 0)) {
             if (hevc) {
                 AM(input->SetProperty(AMF_VIDEO_ENCODER_HEVC_FORCE_PICTURE_TYPE, AMF_VIDEO_ENCODER_HEVC_PICTURE_TYPE_IDR));
                 AM(input->SetProperty(AMF_VIDEO_ENCODER_HEVC_INSERT_HEADER, true));
@@ -225,10 +236,11 @@ struct HwEncContext {
     }
 };
 
-extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern) {
+extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern, int adaptive_gop) {
     try {
         if ((fps != 60 && fps != 120) || !mbps || mbps > 100) fail("Invalid settings",0);
         auto p = std::make_unique<HwEncContext>();
+        p->adaptiveGop = adaptive_gop && !hevc;
         p->fps = fps;
         p->pattern = pattern; p->hevc = hevc != 0;
         p->start(mbps);

@@ -201,6 +201,14 @@ Using client CSV timestamps, group probes sent within 20 ms before or after any 
 
 Use AVC as the next comparison baseline. Repeat with the same motion loop and test IDR pacing separately from input isolation, with an idle RTT baseline for each run. One sequential pair cannot establish codec superiority or sustained 25 Mbps performance. The receiver did not decode or display the frames.
 
+### Phase 2.2 - Input latency optimization trials
+
+- [x] Implement the [RV22 H.264 comparison](../native/win-host/README.md#phase-22-h264-input-latency-comparison) with a 3-second paired idle reference before each trial.
+- [x] Isolate IDR pacing, adaptive GOP, input priority, bitrate hysteresis and TLS-bound dual QUIC. Compare combined changes on shared and separate connections.
+- [x] Export per-trial RTT p95 and p99, timeouts, delta from idle, video delivery and sender metrics. Keep RV21 defaults unchanged.
+- [x] Windows 1440p AMF pattern smoke test, 5 seconds per trial on loopback. All eight trials delivered 300/300 frames each, with zero loaded probe timeouts. Loaded p95 ranged from 0.549 to 0.679 ms. Adaptive GOP trials received four IDRs versus six in the baseline, including the explicit refresh probe.
+- [ ] Compare the same moving desktop on Windows to Mac Wi-Fi. Verify p95 below 10 ms, supplemental p99 below 20 ms and no timeouts alongside the existing Phase 2.1 video and CPU targets. Validate over 300 seconds per trial before selecting defaults. Low-complexity GPU patterns and loopback do not establish Wi-Fi performance.
+
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
 - [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.
 - [ ] Create SwiftUI Xcode project bridging `core-ffi`.

@@ -30,20 +30,7 @@ pub(crate) async fn accept(
         ready.write_all(LINK).await?;
         ready.finish()?;
         let incoming = rx.await?;
-        ensure!(
-            incoming.remote_address().ip() == primary.conn.remote_address().ip(),
-            "different peer IP"
-        );
-        let side = incoming.await?;
-        let (mut ack, mut input) = side.accept_bi().await?;
-        let received = input.read_to_end(32).await?;
-        ensure!(
-            received == proof(&primary.conn, &side)?,
-            "invalid side channel binding"
-        );
-        ack.write_all(LINK).await?;
-        ack.finish()?;
-        Ok::<_, anyhow::Error>(side)
+        verify(primary, incoming).await
     })
     .await;
     slot.lock().unwrap().take();
@@ -52,7 +39,7 @@ pub(crate) async fn accept(
 
 pub struct Link<'a> {
     pub(super) primary: &'a Session,
-    pub(super) side: Connection,
+    pub(crate) side: Connection,
 }
 impl Drop for Link<'_> {
     fn drop(&mut self) {
@@ -82,4 +69,31 @@ impl<'a> Link<'a> {
         .context("second connection timeout")?
         .context("OP12 setup failed, check the Windows host version")
     }
+}
+
+pub(crate) async fn accept_direct(
+    primary: &Session,
+    ep: &Endpoint,
+    mut ready: quinn::SendStream,
+) -> Result<Connection> {
+    ready.write_all(LINK).await?;
+    ready.finish()?;
+    verify(primary, ep.accept().await.context("endpoint closed")?).await
+}
+
+async fn verify(primary: &Session, incoming: Incoming) -> Result<Connection> {
+    ensure!(
+        incoming.remote_address().ip() == primary.conn.remote_address().ip(),
+        "different peer IP"
+    );
+    let side = incoming.await?;
+    let (mut ack, mut input) = side.accept_bi().await?;
+    let received = input.read_to_end(32).await?;
+    ensure!(
+        received == proof(&primary.conn, &side)?,
+        "invalid side channel binding"
+    );
+    ack.write_all(LINK).await?;
+    ack.finish()?;
+    Ok(side)
 }

@@ -1,5 +1,8 @@
 use anyhow::{bail, ensure, Context, Result};
-use core_net::live::{Host, Sender};
+use core_net::live::{
+    tune::{Trial, CASES},
+    Host, Sender,
+};
 use core_net::{discovery::Discovery, stress::Meter, Session};
 use std::{
     ffi::{c_char, c_void, CStr},
@@ -11,7 +14,7 @@ use std::{
 };
 
 extern "C" {
-    fn hw_open(fps: u32, mbps: u32, hevc: i32, pattern: i32) -> *mut c_void;
+    fn hw_open(fps: u32, mbps: u32, hevc: i32, pattern: i32, adaptive_gop: i32) -> *mut c_void;
     fn hw_stats(ctx: *const c_void) -> HwStats;
     fn hw_error() -> *const c_char;
     fn hw_next(
@@ -56,8 +59,8 @@ impl Encoder {
         // The context is owned by this encoder and remains on the calling thread.
         unsafe { hw_stats(self.0) }
     }
-    fn open(fps: u32, hevc: bool, source: Source) -> Result<Self> {
-        let ctx = unsafe { hw_open(fps, 25, hevc.into(), source as i32) };
+    fn open(fps: u32, hevc: bool, source: Source, adaptive: bool) -> Result<Self> {
+        let ctx = unsafe { hw_open(fps, 25, hevc.into(), source as i32, adaptive.into()) };
         if ctx.is_null() {
             return Err(error());
         }
@@ -103,13 +106,23 @@ pub async fn run() -> Result<()> {
     let mode = args.next().unwrap_or_default();
     if !matches!(
         mode.as_str(),
-        "bench" | "serve" | "pattern" | "pattern1440" | "test-stream" | "live" | "live-pattern"
+        "bench"
+            | "serve"
+            | "pattern"
+            | "pattern1440"
+            | "test-stream"
+            | "live"
+            | "live-pattern"
+            | "tune"
+            | "tune-pattern"
     ) {
+        println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
         println!("win-host live|live-pattern [seconds_per_codec=300] [port=45321]");
         println!("win-host bench|serve|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
         return Ok(());
     }
-    let live = matches!(mode.as_str(), "live" | "live-pattern");
+    let tune = matches!(mode.as_str(), "tune" | "tune-pattern");
+    let live = tune || matches!(mode.as_str(), "live" | "live-pattern");
     let fps = if live {
         60
     } else {
@@ -122,7 +135,7 @@ pub async fn run() -> Result<()> {
     };
     let secs = args
         .next()
-        .unwrap_or_else(|| if live { "300" } else { "30" }.into())
+        .unwrap_or_else(|| if live && !tune { "300" } else { "30" }.into())
         .parse::<u64>()?;
     let port = args
         .next()
@@ -134,7 +147,7 @@ pub async fn run() -> Result<()> {
     );
     let source = match mode.as_str() {
         "pattern" | "test-stream" => Source::Pattern1080,
-        "pattern1440" | "live-pattern" => Source::Pattern1440,
+        "pattern1440" | "live-pattern" | "tune-pattern" => Source::Pattern1440,
         _ => Source::Desktop,
     };
     if matches!(mode.as_str(), "bench" | "pattern" | "pattern1440") {
@@ -142,12 +155,21 @@ pub async fn run() -> Result<()> {
     }
     let (ep, hash) = core_net::host(&core_net::state_dir()?, port)?;
     let port = ep.local_addr()?.port();
-    let label = if matches!(mode.as_str(), "test-stream" | "live-pattern") {
+    let label = if matches!(
+        mode.as_str(),
+        "test-stream" | "live-pattern" | "tune-pattern"
+    ) {
         "GPU pattern"
     } else {
         "first active AMD desktop"
     };
-    let total = if live { secs * 2 } else { secs };
+    let total = if tune {
+        secs * CASES.len() as u64
+    } else if live {
+        secs * 2
+    } else {
+        secs
+    };
     println!(
         "Sharing {label} after PIN pairing for {total}s of capture | UDP {port}\nSHA-256 {hash}"
     );
@@ -171,7 +193,9 @@ pub async fn run() -> Result<()> {
     );
     println!("Sharing {label} with {addr}. Ctrl+C to stop.");
     let result = async {
-        let mut channel = if live {
+        let mut channel = if tune {
+            Some(Host::tune(&session, &ep, secs, mode == "tune-pattern").await?)
+        } else if live {
             Some(Host::accept(&session, secs, mode == "live-pattern").await?)
         } else {
             None
@@ -185,38 +209,39 @@ pub async fn run() -> Result<()> {
             }
             s.close();
         });
-        if live {
-            let s = session.clone();
-            tokio::spawn(async move {
-                while let Ok(probe @ protocol::InputEvent::MouseWheel { .. }) = s.recv_input().await
-                {
-                    if s.send_input(&probe).await.is_err() {
-                        break;
-                    }
-                }
-            });
+        if let Some(ch) = &channel {
+            ch.trial.gate.spawn(session.clone());
         }
-        capture(
-            Some(&session),
-            fps,
-            hevc,
-            secs,
-            source,
-            channel.as_mut(),
-            &refresh,
-        )
-        .await?;
-        if live {
+        if tune {
+            let ch = channel.as_mut().context("missing RV22 session")?;
+            for (index, case) in CASES.iter().enumerate() {
+                println!("Trial {} of {} | {}", index + 1, CASES.len(), case.name);
+                ch.begin(index).await?;
+                capture(Some(&session), fps, false, secs, source, Some(ch), &refresh).await?;
+            }
+        } else {
             capture(
                 Some(&session),
                 fps,
-                true,
+                hevc,
                 secs,
                 source,
                 channel.as_mut(),
                 &refresh,
             )
             .await?;
+            if live {
+                capture(
+                    Some(&session),
+                    fps,
+                    true,
+                    secs,
+                    source,
+                    channel.as_mut(),
+                    &refresh,
+                )
+                .await?;
+            }
         }
         if let Some(ch) = channel {
             ch.complete().await?;
@@ -238,20 +263,18 @@ async fn capture(
     mut channel: Option<&mut Host>,
     refresh: &AtomicBool,
 ) -> Result<()> {
-    let mut encoder = Encoder::open(fps, hevc, source)?;
+    let adaptive = channel.as_ref().is_some_and(|ch| ch.trial.profile.long_gop);
+    let mut encoder = Encoder::open(fps, hevc, source, adaptive)?;
     let fps = encoder.stats().fps;
     let capacity = session.map_or(0, Session::video_space);
     let mut queued = 0;
-    let base = if let Some(ch) = channel.as_mut() {
+    if let Some(ch) = channel.as_mut() {
         ch.start(hevc).await?;
-        if hevc {
-            1 << 31
-        } else {
-            0
-        }
-    } else {
-        0
-    };
+    }
+    let default_trial = Trial::default();
+    let trial = channel.as_ref().map_or(&default_trial, |ch| &ch.trial);
+    let base = if hevc { 1 << 31 } else { trial.base };
+    let mut pressure = Pressure::default();
     let mut times = Vec::new();
     let (mut bytes, mut drops, mut keys) = (0usize, 0, 0);
     let mut rate = 25;
@@ -306,7 +329,7 @@ async fn capture(
             } else {
                 match tokio::time::timeout(
                     period,
-                    s.send_counted(data, base | id, flags, &mut queued),
+                    trial.send(s, data, base | id, flags, &mut queued),
                 )
                 .await
                 {
@@ -321,6 +344,10 @@ async fn capture(
             if !sent {
                 drops += 1;
                 idr = true;
+            }
+            if trial.profile.stable_rate {
+                rate = pressure.update(rate, !sent, start.elapsed());
+            } else if !sent {
                 if changed.elapsed() >= Duration::from_millis(500) {
                     rate = (rate * 4 / 5).max(10);
                     changed = Instant::now();
@@ -408,7 +435,7 @@ mod tests {
             process::{Command, Stdio},
         };
         for hevc in [false, true] {
-            let mut enc = Encoder::open(60, hevc, Source::Pattern1080)?;
+            let mut enc = Encoder::open(60, hevc, Source::Pattern1080, false)?;
             let mut stream = Vec::new();
             for i in 0..65 {
                 let request = i == 0 || i == 33;
@@ -451,4 +478,64 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[derive(Default)]
+struct Pressure {
+    drops: std::collections::VecDeque<Duration>,
+    last_change: Duration,
+    last_drop: Duration,
+}
+impl Pressure {
+    // Ignore isolated drops. Reduce only on repeated pressure in the last second.
+    fn update(&mut self, rate: u32, dropped: bool, now: Duration) -> u32 {
+        while self
+            .drops
+            .front()
+            .is_some_and(|&t| now - t > Duration::from_secs(1))
+        {
+            self.drops.pop_front();
+        }
+        if dropped {
+            self.last_drop = now;
+            self.drops.push_back(now);
+            if self.drops.len() >= 3 && now - self.last_change >= Duration::from_millis(500) {
+                self.drops.clear();
+                self.last_change = now;
+                return (rate * 9 / 10).max(10);
+            }
+        } else if rate < 25 && now - self.last_drop.max(self.last_change) >= Duration::from_secs(3)
+        {
+            self.last_change = now;
+            return rate + 1;
+        }
+        rate
+    }
+}
+
+#[test]
+fn isolated_drops_do_not_lower_rate() {
+    let mut p = Pressure::default();
+    for ms in [100, 1500, 1600] {
+        assert_eq!(p.update(25, true, Duration::from_millis(ms)), 25);
+    }
+    assert_eq!(p.update(25, true, Duration::from_millis(1700)), 22);
+    assert_eq!(p.update(22, false, Duration::from_millis(4600)), 22);
+    assert_eq!(p.update(22, false, Duration::from_millis(4700)), 23);
+}
+#[test]
+#[ignore = "requires AMD hardware and AMF"]
+fn adaptive_refresh_honors_recovery_and_extends_clean_runs() -> Result<()> {
+    let mut encoder = Encoder::open(60, false, Source::Pattern1080, true)?;
+    let mut keys = Vec::new();
+    for i in 0..270 {
+        let (bytes, _) = encoder
+            .next(i == 0 || i == 201, 25)?
+            .context("missing test frame")?;
+        if flags(bytes, false)? & 1 != 0 {
+            keys.push(i);
+        }
+    }
+    assert_eq!(keys, [0, 60, 180, 201, 261]);
+    Ok(())
 }

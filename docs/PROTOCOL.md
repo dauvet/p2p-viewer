@@ -78,3 +78,11 @@ After PIN acceptance the live client opens a bidirectional stream and writes RV2
 The client sends wheel probes at 20 ms intervals with the same high bit and a separate sequence. The host echoes the events on reliable uni-streams without injecting them. The client skips missed ticks, counts unanswered probes after 250 ms as timeouts and excludes them from RTT percentiles. A probe after complete frame 30 requests an extra IDR if no gap recovery is active.
 
 After each case the host sends a big-endian u32 byte count followed by up to 4096 bytes of JSON sender metrics on the original stream. The client drains datagrams for 300 ms and writes 0x01 after persisting the case. After both cases the client finishes its write side. The host sends 0x02 and FIN. Datagrams from a different case are ignored. Neither side records video.
+
+## 10. Paired H.264 tuning trials (RV22)
+
+Only tune and tune-pattern use RV22. After PIN pairing the client opens the RV21-style stream with RV22 as both signatures. Duration is seconds per loaded trial. On a second stream the client performs the LK12 handshake described above. Both connections stay paired for the entire comparison. Only synthetic wheel echoes in dual cases use the secondary connection.
+
+The host sends a zero-based trial byte in this order: baseline, paced, gop, priority, rate, dual, combined, combined-dual. The client measures idle echoes for 3 seconds on the selected connection, drains replies for 300 ms and sends byte 3. The host initializes AMF and sends byte 0 (AVC). Loaded traffic follows RV21. Frame IDs and wheel IDs reserve the high byte for the trial number. Idle wheel IDs also set bit 31. Low 24 bits count frames or probes independently. Ignore previous trial IDs. The host sends the RV21 summary, the client drains and replies with byte 1 after writing reports. The final byte 2 and FIN close the suite as in RV21. No input is injected.
+
+The client records nearest-rank RTT p95 and p99 for timely replies, counts timeouts separately and subtracts each idle p95 from the loaded p95. This delta is a comparison statistic, not per-probe latency. Experiment selection is local to the host command and does not change the defaults for RV21 or normal streaming.

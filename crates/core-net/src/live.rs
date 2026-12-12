@@ -1,4 +1,5 @@
 //! RV21: two encoded streams, one paired connection. Only metadata goes on streams.
+pub mod tune;
 use crate::{video::Depacketizer, Session, SETUP};
 use anyhow::{ensure, Context, Result};
 use protocol::{ControlMessage, DatagramHeader, InputEvent};
@@ -38,21 +39,31 @@ pub struct Sender {
 }
 
 pub struct Host {
+    pub trial: tune::Trial,
+    side: Option<std::sync::Arc<Session>>,
     tx: SendStream,
     rx: RecvStream,
 }
 impl Host {
     pub async fn accept(s: &Session, secs: u64, pattern: bool) -> Result<Self> {
+        Self::handshake(s, secs, pattern, MAGIC).await
+    }
+    async fn handshake(s: &Session, secs: u64, pattern: bool, expected: &[u8; 4]) -> Result<Self> {
         ensure!((1..=3600).contains(&secs), "invalid duration");
         timeout(SETUP, async {
             let (mut tx, mut rx) = s.conn.accept_bi().await?;
             let mut magic = [0; 4];
             rx.read_exact(&mut magic).await?;
-            ensure!(&magic == MAGIC, "expected client_cli live");
-            tx.write_all(MAGIC).await?;
+            ensure!(&magic == expected, "client and host benchmark modes differ");
+            tx.write_all(expected).await?;
             tx.write_all(&(secs as u16).to_be_bytes()).await?;
             tx.write_all(&[pattern as u8]).await?;
-            Ok(Self { tx, rx })
+            Ok(Self {
+                tx,
+                rx,
+                trial: Default::default(),
+                side: None,
+            })
         })
         .await?
     }
@@ -123,7 +134,7 @@ async fn probes(s: &Session, base: u32, end: Instant) -> Result<Vec<Probe>> {
             event=&mut reply=>{
                 if let InputEvent::MouseWheel{delta}=event?{
                     let id=delta as u32;
-                    if id>>31==base>>31 {
+                    if id>>24==base>>24 {
                         if let Some(p)=samples.get_mut((id^base) as usize){
                             let ms=p.sent.elapsed().as_secs_f64()*1000.;
                             if ms<=250. && p.ms.is_none(){p.ms=Some(ms);}
@@ -189,8 +200,8 @@ async fn receive(
                 let packet=packet?;
                 ensure!(packet.len()<=s.limit(),"oversized video packet");
                 let (h,_)=DatagramHeader::parse(packet.clone())?;
-                if h.frame_id>>31!=base>>31 {continue}
-                ensure!((h.flags&2!=0)==(base!=0),"wrong codec");
+                if h.frame_id>>24!=base>>24 {continue}
+                ensure!((h.flags&2!=0)==(base>>31!=0),"wrong codec");
                 video.packets+=1;
                 let update=state.push(packet)?;
                 if update.request_idr || (first && h.frame_id!=base){
@@ -220,10 +231,13 @@ async fn receive(
     Ok((stats.context("missing sender summary")?, video))
 }
 
-fn p95(mut values: Vec<f64>) -> Option<f64> {
+fn p95(values: Vec<f64>) -> Option<f64> {
+    percentile(values, 95)
+}
+fn percentile(mut values: Vec<f64>, pct: usize) -> Option<f64> {
     values.sort_unstable_by(f64::total_cmp);
     values
-        .get((values.len() * 95).div_ceil(100).checked_sub(1)?)
+        .get((values.len() * pct).div_ceil(100).checked_sub(1)?)
         .copied()
 }
 
@@ -250,6 +264,7 @@ struct Report {
     input_sent: usize,
     input_timeouts: usize,
     input_p95_ms: Option<f64>,
+    input_p99_ms: Option<f64>,
     meets_targets: bool,
     sender: Sender,
 }
@@ -285,23 +300,9 @@ fn report(
         previous = Some(at);
     }
     frames.flush()?;
-    let mut input = BufWriter::new(fs::File::create(dir.join(format!("{codec}-input.csv")))?);
-    writeln!(input, "probe_id,sent_ms,rtt_ms")?;
-    let mut samples = Vec::new();
-    for (id, p) in probes.iter().enumerate() {
-        if let Some(ms) = p.ms {
-            samples.push(ms);
-        }
-        writeln!(
-            input,
-            "{id},{:.3},{}",
-            p.sent.duration_since(start).as_secs_f64() * 1000.,
-            p.ms.map(|v| format!("{v:.3}")).unwrap_or_default()
-        )?;
-    }
-    input.flush()?;
-    let input_timeouts = probes.len() - samples.len();
-    let input_p95_ms = p95(samples);
+    let metrics = write_input(dir, codec, start, &probes)?;
+    let input_timeouts = metrics.timeouts;
+    let input_p95_ms = metrics.p95_ms;
     let complete_pct = n as f64 * 100. / stats.encoded as f64;
     let encoded_fps = stats.encoded as f64 / stats.elapsed;
     let missing = stats.queued - video.packets;
@@ -341,6 +342,7 @@ fn report(
         input_sent: probes.len(),
         input_timeouts,
         input_p95_ms,
+        input_p99_ms: metrics.p99_ms,
         meets_targets,
         sender: stats,
     })
@@ -401,4 +403,35 @@ pub async fn run(s: &Session, root: &Path) -> Result<()> {
     timeout(SETUP, rx.read_exact(&mut done)).await??;
     ensure!(done == [2], "missing completion marker");
     Ok(())
+}
+
+#[derive(Serialize)]
+struct InputStats {
+    sent: usize,
+    timeouts: usize,
+    p95_ms: Option<f64>,
+    p99_ms: Option<f64>,
+}
+fn write_input(dir: &Path, codec: &str, start: Instant, probes: &[Probe]) -> Result<InputStats> {
+    let mut input = BufWriter::new(fs::File::create(dir.join(format!("{codec}-input.csv")))?);
+    writeln!(input, "probe_id,sent_ms,rtt_ms")?;
+    let mut samples = Vec::new();
+    for (id, p) in probes.iter().enumerate() {
+        if let Some(ms) = p.ms {
+            samples.push(ms);
+        }
+        writeln!(
+            input,
+            "{id},{:.3},{}",
+            p.sent.duration_since(start).as_secs_f64() * 1000.,
+            p.ms.map(|v| format!("{v:.3}")).unwrap_or_default()
+        )?;
+    }
+    input.flush()?;
+    Ok(InputStats {
+        sent: probes.len(),
+        timeouts: probes.len() - samples.len(),
+        p95_ms: p95(samples.clone()),
+        p99_ms: percentile(samples, 99),
+    })
 }

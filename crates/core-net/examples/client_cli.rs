@@ -46,6 +46,7 @@ async fn main() -> Result<()> {
     let mut target = args.next().unwrap_or_else(|| "auto".into());
     if target == "--help" {
         println!("client_cli [auto|IPv4:port] [samples=500] [bytes=64]");
+        println!("client_cli tune [auto|IPv4:port]");
         println!("client_cli live [auto|IPv4:port]");
         println!("client_cli receive [auto|IPv4:port] [seconds=30]");
         println!("client_cli benchmark [auto|IPv4:port] [samples=200] [bytes=64,512,1100] [gap_ms=0,1,5,10,16]");
@@ -57,7 +58,8 @@ async fn main() -> Result<()> {
     let stress = target == "stress";
     let optimize = target == "optimize";
     let receive = target == "receive";
-    let live = target == "live";
+    let tune = target == "tune";
+    let live = target == "live" || tune;
     if benchmark || stress || optimize || receive || live {
         target = args.next().unwrap_or_else(|| "auto".into());
     }
@@ -66,12 +68,17 @@ async fn main() -> Result<()> {
         Stress(suite::stress::Plan),
         Benchmark(suite::Plan),
         Live,
+        Tune,
         Receive(u64),
         Ping(u32, usize),
     }
     let command = if live {
         ensure!(args.next().is_none(), "duration is set by win-host");
-        Command::Live
+        if tune {
+            Command::Tune
+        } else {
+            Command::Live
+        }
     } else if receive {
         let secs = args.next().unwrap_or_else(|| "30".into()).parse()?;
         ensure!(
@@ -136,6 +143,7 @@ async fn main() -> Result<()> {
         Command::Optimize(plan) => plan.run(&session, &ep, &dir, target == "auto").await,
         Command::Stress(plan) => plan.run(&session, &dir, target == "auto").await,
         Command::Benchmark(plan) => plan.run(&session, &dir, target == "auto").await,
+        Command::Tune => core_net::live::tune::run(&session, &ep, &dir).await,
         Command::Live => core_net::live::run(&session, &dir).await,
         Command::Receive(secs) => receive_video(&session, secs).await,
         Command::Ping(count, size) => ping(&session, count, size).await,
