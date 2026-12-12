@@ -47,35 +47,44 @@ async fn main() -> Result<()> {
     if target == "--help" {
         println!("client_cli [auto|IPv4:port] [samples=500] [bytes=64]");
         println!("client_cli benchmark [auto|IPv4:port] [samples=200] [bytes=64,512,1100] [gap_ms=0,1,5,10,16]");
+        println!("client_cli stress [auto|IPv4:port] [Mbps=50] [FPS=60] [seconds=10]\nclient_cli stress auto all [seconds=10]");
         return Ok(());
     }
     let benchmark = target == "benchmark";
-    if benchmark {
+    let stress = target == "stress";
+    if benchmark || stress {
         target = args.next().unwrap_or_else(|| "auto".into());
     }
-    let count = args
-        .next()
-        .map(|s| s.parse::<u32>())
-        .transpose()?
-        .unwrap_or(if benchmark { 200 } else { 500 });
-    ensure!((1..=100000).contains(&count), "expected 1..100000 samples");
-    let (suite, size) = if benchmark {
-        (
-            Some(suite::Plan::parse(count, args.next(), args.next())?),
-            0,
-        )
+    enum Command {
+        Stress(suite::stress::Plan),
+        Benchmark(suite::Plan),
+        Ping(u32, usize),
+    }
+    let command = if stress {
+        Command::Stress(suite::stress::Plan::parse(args)?)
     } else {
-        let n = args
+        let count = args
             .next()
-            .unwrap_or_else(|| "64".into())
-            .parse::<usize>()?;
-        ensure!(
-            (protocol::HEADER..=protocol::MTU).contains(&n),
-            "expected 12..1200 bytes"
-        );
-        (None, n)
+            .map(|s| s.parse::<u32>())
+            .transpose()?
+            .unwrap_or(if benchmark { 200 } else { 500 });
+        ensure!((1..=100000).contains(&count), "expected 1..100000 samples");
+        let command = if benchmark {
+            Command::Benchmark(suite::Plan::parse(count, args.next(), args.next())?)
+        } else {
+            let n = args
+                .next()
+                .unwrap_or_else(|| "64".into())
+                .parse::<usize>()?;
+            ensure!(
+                (protocol::HEADER..=protocol::MTU).contains(&n),
+                "expected 12..1200 bytes"
+            );
+            Command::Ping(count, n)
+        };
+        ensure!(args.next().is_none(), "too many arguments. See --help");
+        command
     };
-    ensure!(args.next().is_none(), "too many arguments. See --help");
     let addr = if target == "auto" {
         discover().await?
     } else {
@@ -102,12 +111,17 @@ async fn main() -> Result<()> {
         Ok(input.as_bytes().try_into().unwrap())
     })
     .await?;
-    if let Some(plan) = suite {
-        let result = plan.run(&session, &dir, target == "auto").await;
-        session.close();
-        ep.wait_idle().await;
-        return result;
-    }
+    let result = match command {
+        Command::Stress(plan) => plan.run(&session, &dir, target == "auto").await,
+        Command::Benchmark(plan) => plan.run(&session, &dir, target == "auto").await,
+        Command::Ping(count, size) => ping(&session, count, size).await,
+    };
+    session.close();
+    ep.wait_idle().await;
+    result
+}
+
+async fn ping(session: &core_net::Session, count: u32, size: usize) -> Result<()> {
     ensure!(
         size <= session.limit(),
         "negotiated maximum is {} bytes",
@@ -124,8 +138,7 @@ async fn main() -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    session.close();
-    ep.wait_idle().await;
+
     samples.sort_unstable_by(f64::total_cmp);
     let n = samples.len();
     let lost = count as usize - n;

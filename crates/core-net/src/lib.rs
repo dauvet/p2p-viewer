@@ -1,6 +1,7 @@
 pub mod benchmark;
 pub mod discovery;
 mod identity;
+pub mod stress;
 pub mod video;
 pub use identity::host;
 

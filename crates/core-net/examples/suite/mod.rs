@@ -1,3 +1,4 @@
+pub mod stress;
 use anyhow::{ensure, Result};
 use core_net::{
     benchmark::{Client, Mode, Sample, MIN_BYTES},

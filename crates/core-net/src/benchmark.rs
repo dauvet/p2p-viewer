@@ -163,7 +163,11 @@ impl Host {
             };
             match event {
                 Event::Setup(mut tx, mut rx) => {
-                    let req = timeout(crate::SETUP, rx.read_to_end(6)).await??;
+                    let req = timeout(crate::SETUP, rx.read_to_end(8)).await??;
+                    if req.starts_with(crate::stress::MAGIC) {
+                        crate::stress::serve(session, &req, tx).await?;
+                        continue;
+                    }
                     ensure!(
                         req.len() == 6 && req.starts_with(START),
                         "unknown benchmark version"

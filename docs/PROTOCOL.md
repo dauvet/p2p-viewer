@@ -41,3 +41,20 @@ Each reliable input event occupies one unidirectional stream terminated by FIN. 
 After successful PIN pairing the client opens a new bidirectional stream. It sends ASCII `BM01`, its raw UDP source port as a big-endian u16 and FIN. The host returns 16 random bytes and FIN. The host accepts raw probes only for this session, its peer IPv4 address, the declared port and matching token. The token is visible on raw probes. It confers no application privileges. Disconnecting revokes the registration.
 
 Both paths use 36 to the negotiated maximum application bytes. QUIC uses the normal PingPong header. Raw UDP uses 00 50 56 31, a big-endian u32 sequence and four zero bytes on the same host port. Bytes 12–27 carry the session token. Bytes 28–35 start at zero and return the host handler duration in nanoseconds as a nonzero big-endian u64. Remaining bytes are zero padding. Only BM01 changes the echo semantics. Legacy probes are echoed unchanged.
+
+## 6. Streaming stress diagnostics (ST01)
+
+After PIN pairing the client opens one bidirectional stream per case and sends eight bytes followed by FIN. The first four are ASCII ST01. Each subsequent field uses one byte in this order.
+
+| Field | Range |
+| --- | --- |
+| Case ID | 1–127, unique across the run |
+| Mbps | 0 for idle, otherwise 10, 25, 50 or 100 |
+| FPS | 30, 60 or 120 |
+| Seconds | 1–60 |
+
+The host writes ST01 as an acknowledgement and starts the case. It sends only synthetic bytes using the standard video datagram header. The frame ID is the case ID in the high byte and the zero-based frame index in the low 24 bits. Flags are zero. Payload bytes equal the case ID. The per-frame byte count is the difference between cumulative integer byte budgets at adjacent frame boundaries. The sender skips expired frame slots and declines a frame if free queue capacity is insufficient or the observed backlog exceeds one frame.
+
+Input probes use the existing reliable wheel encoding with case ID in the high byte of the signed delta and sequence number in the low 24 bits. The diagnostic host echoes them on fresh unidirectional streams without acting on them. No synthetic frame depends on earlier frames. Gap events are counted without requesting an encoder refresh.
+
+At the end of the case the host appends bounded JSON sender counters and process metrics to the same control stream, then FIN. Frame payloads stay binary. A 300 ms drain allows outstanding input and trailing datagrams to finish. The next case uses a new ID to isolate late arrivals.

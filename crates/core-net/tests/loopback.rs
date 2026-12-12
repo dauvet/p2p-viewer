@@ -1,5 +1,5 @@
 use anyhow::Result;
-use core_net::{accept, benchmark, connect_on, host, video};
+use core_net::{accept, benchmark, connect_on, host, stress, video};
 use protocol::InputEvent;
 use std::{net::SocketAddr, time::Duration};
 
@@ -73,6 +73,14 @@ async fn run(simulated: bool) -> Result<()> {
         assert!(rtt.is_some());
         if !simulated {
             println!("UDP loopback RTT {rtt:?}");
+        }
+        if attempt == 1 {
+            let result = stress::run(&client, stress::Case::new(1, 10, 30, 1)?).await?;
+            assert_eq!(result.target_frames, 30);
+            assert!(result.receiver.complete_frames > 0);
+            assert_eq!(result.receiver.invalid_chunks, 0);
+            assert!(result.receiver.complete_frames <= result.sender.queued_frames);
+            assert!(result.input_ms.iter().any(Option::is_some));
         }
         let mut suite = benchmark::Client::start(&client).await?;
         for size in [54, 64, 512, 1100] {

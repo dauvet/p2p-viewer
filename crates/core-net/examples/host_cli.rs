@@ -15,7 +15,7 @@ async fn main() -> Result<()> {
     let (ep, hash, diagnostic) = benchmark::host(&dir, arg.parse()?)?;
     let port = ep.local_addr()?.port();
     let name = format!("p2p-{}", &hash[..12]);
-    println!("Host {name} | UDP {port} | benchmark v1\nSHA-256 {hash}");
+    println!("Host {name} | UDP {port} | benchmark v1 | stress ST01\nSHA-256 {hash}");
     let mdns = Discovery::new()
         .and_then(|d| {
             d.advertise(&name, port)?;

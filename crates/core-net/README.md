@@ -74,3 +74,41 @@ The client writes `summary.json` after each pair and `samples.csv` after each ro
 - Host time covers validation and preparing the reply, from the UDP handler or decrypted QUIC handler to immediately before enqueueing the response. It excludes socket queues, encryption and OS scheduling before dispatch.
 - The mean difference is QUIC minus raw UDP for equal application bytes, alternating the first transport per pair. It includes scheduling, transport framing and network variation. It cannot isolate the CPU cost of QUIC. The raw probes carry synthetic padding only.
 - For a fair comparison use the same devices and network, repeat the run and compare loss, p95 and p99 alongside the mean. The 2 ms goal applies to QUIC. Loopback cannot establish the LAN goal.
+
+## Phase 1.1 streaming stress test
+
+Use the same checkout on both machines. Restart the release host and confirm its banner includes **stress ST01**. If you use the existing Windows rule for host_diag.exe, follow the copy step above. The service, identity, pairing and UDP port stay the same. The host can also serve the original ping and paired UDP benchmark commands.
+
+On the Mac, choose one of these commands from the workspace root.
+
+```sh
+# 3 seconds idle, then 50 Mbps at 60 FPS for 10 seconds
+cargo run --release --locked -p core-net --example client_cli -- stress
+
+# All 12 combinations, 10 seconds per case, one pairing
+cargo run --release --locked -p core-net --example client_cli -- stress auto all
+
+# A single 30-second case using direct IPv4
+cargo run --release --locked -p core-net --example client_cli -- stress 192.168.88.102:45321 50 60 30
+```
+
+Arguments after `stress` are target (auto or IPv4:port), Mbps (10, 25, 50 or 100), FPS (30, 60 or 120) and duration (1–60 seconds). With `all`, only duration follows. Both modes begin with an unloaded 3-second input baseline. The full default matrix takes about 2 minutes and transfers about 694 MB of synthetic payload if every frame is sent. Use a trusted LAN and avoid metered networks.
+
+The Windows host generates a burst of QUIC datagrams per synthetic frame. The receiver verifies chunk sizes and contents, reassembles only the latest frame and waits 300 ms for trailing packets. There is no screen capture or OS input injection. During each case, reliable unidirectional streams echo synthetic wheel sequence numbers at a nominal 50 Hz with one outstanding event. A slow reply can cause skipped slots. This measures application input round trips and excludes rendering and physical input devices.
+
+The CLI prints the exact report directory under `~/.p2p-viewer/benchmarks/stress-<unix-ms>/`. Share only **stress.json** and **input.csv**. Reports are updated after every case. The first row is idle.
+
+| Metric | Interpretation |
+| --- | --- |
+| frame_drop_pct | Target frames missing at final assembly, including host skips and partial frames |
+| skipped_late / skipped_backpressure | Host missed the frame deadline or could not admit the burst within its queue budget |
+| partial_frames | Host ran out of time while enqueueing a frame |
+| incomplete_after_enqueue | Fully enqueued frames missing at the receiver. Includes transport loss, late arrival and superseded frames |
+| received_mbps / useful_mbps | Valid chunk payload vs payload of complete frames, divided by scheduled duration |
+| assembly_p95_ms | First received chunk through last chunk for complete frames on the client |
+| input_p95_delta_ms | Change in reliable input p95 versus the idle baseline in the same session |
+| input_timeouts / input_missed_slots | No reply within 250 ms vs unsent slots. Percentiles include timely replies only |
+| peak_queue_bytes | Largest observed Quinn send queue occupancy sampled at burst boundaries |
+| cpu_pct_one_core / process_peak_rss_mib | Process CPU relative to one logical core and lifetime peak resident memory in MiB. Peak memory can carry over between cases |
+
+Compare complete FPS and input tails together. Large bursts may deliver full throughput while delaying control. Reliable input RTT is a different measurement from the Phase 1 datagram RTT target. Repeat on the physical machines before selecting a bitrate.
