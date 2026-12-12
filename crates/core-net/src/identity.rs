@@ -33,6 +33,11 @@ pub(crate) fn create(path: &Path, data: &[u8]) -> Result<()> {
 }
 
 pub fn host(dir: &Path, port: u16) -> Result<(Endpoint, String)> {
+    let (cfg, hash) = server_config(dir)?;
+    Ok((Endpoint::server(cfg, ([0, 0, 0, 0], port).into())?, hash))
+}
+
+pub(crate) fn server_config(dir: &Path) -> Result<(ServerConfig, String)> {
     fs::create_dir_all(dir)?;
     let cert = dir.join("host.der");
     let key = dir.join("host.pk8");
@@ -48,7 +53,7 @@ pub fn host(dir: &Path, port: u16) -> Result<(Endpoint, String)> {
         PrivatePkcs8KeyDer::from(fs::read(key)?).into(),
     )?;
     cfg.transport_config(transport());
-    Ok((Endpoint::server(cfg, ([0, 0, 0, 0], port).into())?, hash))
+    Ok((cfg, hash))
 }
 
 fn transport() -> Arc<quinn::TransportConfig> {

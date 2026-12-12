@@ -45,3 +45,32 @@ cargo test --locked -p core-net --test loopback udp_loopback -- --ignored --noca
 ```
 
 The default integration test carries real Quinn/TLS messages over an in-memory datagram link. The second command exercises OS UDP loopback. Only a two-machine run can verify the LAN milestone.
+
+## Paired UDP and QUIC benchmark
+
+Use the updated host and client together. The host banner must include `benchmark v1`. If the existing Windows firewall rule names `host_diag.exe`, stop that process with Ctrl+C before refreshing it from the workspace root.
+
+```powershell
+cargo build --locked --release -p core-net --example host_cli
+if ($LASTEXITCODE -eq 0) {
+    Copy-Item .\target\release\examples\host_cli.exe .\target\release\examples\host_diag.exe -Force -ErrorAction Stop
+    .\target\release\examples\host_diag.exe
+}
+```
+
+On macOS, run one of the following. The first command discovers the host and runs the complete matrix. The second reproduces the original 54-byte test with both transports. The third is a short connectivity check.
+
+```sh
+cargo run --locked --release -p core-net --example client_cli -- benchmark
+cargo run --locked --release -p core-net --example client_cli -- benchmark auto 1000 54 10
+cargo run --locked --release -p core-net --example client_cli -- benchmark auto 20 64 0
+```
+
+Arguments after `benchmark` are target (auto or IPv4:port), samples per transport (1–100000), comma-separated sizes (36 through negotiated maximum), and comma-separated post-response gaps in ms (0–1000). One PIN covers the full run. The default combines 64, 512 and 1100 bytes with 0, 1, 5, 10 and 16 ms. Each of the 30 rows has 10 warm-ups and 200 measured probes. There is one outstanding probe at a time. Zero requests the next send immediately. Scheduler delays can extend the requested gap.
+
+The client writes `summary.json` after each pair and `samples.csv` after each row under `~/.p2p-viewer/benchmarks/<unix-ms>/` or the configured profile. If a whole row has no replies, the pair is recorded with null metrics and the run stops. Share only the two report files.
+
+- RTT uses the local monotonic clock. Lost or late means no matching response within 250 ms. Percentiles use received probes. Jitter is the mean absolute difference between consecutive RTTs in send order, skipping gaps caused by loss.
+- Host time covers validation and preparing the reply, from the UDP handler or decrypted QUIC handler to immediately before enqueueing the response. It excludes socket queues, encryption and OS scheduling before dispatch.
+- The mean difference is QUIC minus raw UDP for equal application bytes, alternating the first transport per pair. It includes scheduling, transport framing and network variation. It cannot isolate the CPU cost of QUIC. The raw probes carry synthetic padding only.
+- For a fair comparison use the same devices and network, repeat the run and compare loss, p95 and p99 alongside the mean. The 2 ms goal applies to QUIC. Loopback cannot establish the LAN goal.

@@ -18,7 +18,18 @@
 - [x] Implement mDNS discovery (`_p2pviewer._udp.local.`) and 6-digit PIN pairing.
 - [ ] **DoD:** Mac & Windows CLI test binaries discover each other on LAN, pair via PIN, and achieve < 2ms Datagram RTT.
 
-**Verification pending** — use the [Phase 1 LAN test](../crates/core-net/README.md) on physical machines. Simulated QUIC tests do not establish LAN RTT or multicast reachability.
+**[Phase 1 LAN test](../crates/core-net/README.md) — 2026-12-12, macOS → Windows over Wi-Fi**
+
+- [x] macOS resolved the Windows host via mDNS. The initial QUIC connection timed out.
+- [x] A separate direct IPv4 run completed the QUIC handshake, fingerprint comparison and PIN pairing. Negotiated datagram limit was 1162 B.
+- [ ] Repeat discovery and pairing together using `auto 1000 54` and verify the stored fingerprint.
+- [x] Implement paired raw UDP and QUIC diagnostics, configurable probe sizes and gaps, host timing, jitter, JSON summaries and CSV samples.
+- [ ] Compare the paired benchmarks on physical macOS and Windows machines before tuning Wi-Fi performance.
+- [ ] RTT target remains open. All 1,000 measured replies arrived, but even the minimum exceeded 2 ms.
+
+| Probe bytes | Received | Lost/late | Min ms | Mean ms | p50 ms | p95 ms | p99 ms | Max ms | Below 2 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 54 | 1000/1000 | 0 | 2.642 | 4.190 | 4.098 | 5.435 | 7.249 | 37.696 | 0/1000 |
 
 ### Phase 2: Windows Capture & Hardware Encode (`native/win-hwenc`, `native/win-host`)
 - [ ] Implement DXGI Desktop Duplication in C++20.

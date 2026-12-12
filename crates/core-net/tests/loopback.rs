@@ -1,5 +1,5 @@
 use anyhow::Result;
-use core_net::{accept, connect_on, host, video};
+use core_net::{accept, benchmark, connect_on, host, video};
 use protocol::InputEvent;
 use std::{net::SocketAddr, time::Duration};
 
@@ -15,7 +15,8 @@ async fn udp_loopback() -> Result<()> {
 mod support;
 async fn run(simulated: bool) -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let (server, hash) = host(dir.path(), 0)?;
+    let (server, hash, diagnostic) = benchmark::host(dir.path(), 0)?;
+    let diagnostic = std::sync::Arc::new(diagnostic);
     let addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr()?.port()));
     for attempt in 0..3 {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -64,13 +65,21 @@ async fn run(simulated: bool) -> Result<()> {
             .ping(6, 64, Duration::from_millis(30))
             .await?
             .is_none());
-        let echo = tokio::spawn(async move { host.echo().await });
+        let responder = diagnostic.clone();
+        let echo = tokio::spawn(async move { responder.serve(&host).await });
         let rtt = client
             .ping(7, client.limit(), Duration::from_secs(1))
             .await?;
         assert!(rtt.is_some());
         if !simulated {
             println!("UDP loopback RTT {rtt:?}");
+        }
+        let mut suite = benchmark::Client::start(&client).await?;
+        for size in [54, 64, 512, 1100] {
+            assert!(suite.probe(benchmark::Mode::Quic, size).await?.is_some());
+            if !simulated {
+                assert!(suite.probe(benchmark::Mode::Udp, size).await?.is_some());
+            }
         }
         client.close();
         echo.await??;

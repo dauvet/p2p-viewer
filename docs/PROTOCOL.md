@@ -35,3 +35,9 @@ The client opens the first bidirectional stream. Both peers exchange capabilitie
 Each later control message occupies a fresh bidirectional stream terminated by FIN. Opcodes are 0x04 for RequestIDR, 0x05 plus monitor u16, 0x06 plus text bytes and 0x07 plus image bytes. Clipboard payloads must be smaller than 10,000,000 bytes.
 
 Each reliable input event occupies one unidirectional stream terminated by FIN. Opcodes 1 and 2 carry a u16 scan code for key down and up. Opcodes 3 and 4 carry a u8 button for down and up. Opcode 5 carries a signed i32 wheel delta. Process streams in opening order.
+
+## 5. Optional paired diagnostics (BM01)
+
+After successful PIN pairing the client opens a new bidirectional stream. It sends ASCII `BM01`, its raw UDP source port as a big-endian u16 and FIN. The host returns 16 random bytes and FIN. The host accepts raw probes only for this session, its peer IPv4 address, the declared port and matching token. The token is visible on raw probes. It confers no application privileges. Disconnecting revokes the registration.
+
+Both paths use 36 to the negotiated maximum application bytes. QUIC uses the normal PingPong header. Raw UDP uses 00 50 56 31, a big-endian u32 sequence and four zero bytes on the same host port. Bytes 12–27 carry the session token. Bytes 28–35 start at zero and return the host handler duration in nanoseconds as a nonzero big-endian u64. Remaining bytes are zero padding. Only BM01 changes the echo semantics. Legacy probes are echoed unchanged.

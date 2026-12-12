@@ -1,3 +1,4 @@
+pub mod benchmark;
 pub mod discovery;
 mod identity;
 pub mod video;

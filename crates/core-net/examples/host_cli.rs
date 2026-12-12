@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use core_net::{accept, discovery::Discovery, host};
+use core_net::{accept, benchmark, discovery::Discovery};
 use std::{env, time::Duration};
 
 #[tokio::main]
@@ -12,10 +12,10 @@ async fn main() -> Result<()> {
     }
     ensure!(args.next().is_none(), "usage: host_cli [port]");
     let dir = core_net::state_dir()?;
-    let (ep, hash) = host(&dir, arg.parse()?)?;
+    let (ep, hash, diagnostic) = benchmark::host(&dir, arg.parse()?)?;
     let port = ep.local_addr()?.port();
     let name = format!("p2p-{}", &hash[..12]);
-    println!("Host {name} | UDP {port}\nSHA-256 {hash}");
+    println!("Host {name} | UDP {port} | benchmark v1\nSHA-256 {hash}");
     let mdns = Discovery::new()
         .and_then(|d| {
             d.advertise(&name, port)?;
@@ -29,7 +29,7 @@ async fn main() -> Result<()> {
     println!("Waiting for a client. Press Ctrl+C to stop.");
     tokio::select! {
         signal = tokio::signal::ctrl_c() => signal?,
-        _ = listen(&ep) => {}
+        _ = listen(&ep,&diagnostic) => {}
     }
     ep.close(0u32.into(), b"shutdown");
     ep.wait_idle().await;
@@ -37,11 +37,11 @@ async fn main() -> Result<()> {
 }
 
 // Serial sessions keep the displayed challenge unambiguous.
-async fn listen(ep: &quinn::Endpoint) {
+async fn listen(ep: &quinn::Endpoint, diagnostic: &benchmark::Host) {
     while let Some(incoming) = ep.accept().await {
         let addr = incoming.remote_address();
         println!("QUIC Initial received from {addr}");
-        let active = serve(incoming);
+        let active = serve(incoming, diagnostic);
         tokio::pin!(active);
         loop {
             tokio::select! {
@@ -64,7 +64,7 @@ async fn listen(ep: &quinn::Endpoint) {
     }
 }
 
-async fn serve(incoming: quinn::Incoming) -> Result<()> {
+async fn serve(incoming: quinn::Incoming, diagnostic: &benchmark::Host) -> Result<()> {
     let addr = incoming.remote_address();
     let conn = tokio::time::timeout(Duration::from_secs(8), incoming)
         .await
@@ -78,5 +78,5 @@ async fn serve(incoming: quinn::Incoming) -> Result<()> {
     })
     .await?;
     println!("Paired {addr} | datagram limit {} B", session.limit());
-    session.echo().await
+    diagnostic.serve(&session).await
 }

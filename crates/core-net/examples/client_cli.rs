@@ -1,3 +1,4 @@
+mod suite;
 use anyhow::{ensure, Context, Result};
 use core_net::{connect, discovery::Discovery};
 use std::{
@@ -42,22 +43,39 @@ async fn discover() -> Result<SocketAddr> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = env::args().skip(1);
-    let target = args.next().unwrap_or_else(|| "auto".into());
+    let mut target = args.next().unwrap_or_else(|| "auto".into());
     if target == "--help" {
         println!("client_cli [auto|IPv4:port] [samples=500] [bytes=64]");
+        println!("client_cli benchmark [auto|IPv4:port] [samples=200] [bytes=64,512,1100] [gap_ms=0,1,5,10,16]");
         return Ok(());
     }
-    let count = args.next().unwrap_or_else(|| "500".into()).parse::<u32>()?;
-    let size = args
+    let benchmark = target == "benchmark";
+    if benchmark {
+        target = args.next().unwrap_or_else(|| "auto".into());
+    }
+    let count = args
         .next()
-        .unwrap_or_else(|| "64".into())
-        .parse::<usize>()?;
-    ensure!(
-        (1..=100000).contains(&count)
-            && (protocol::HEADER..=protocol::MTU).contains(&size)
-            && args.next().is_none(),
-        "expected 1..100000 samples and 12..1200 bytes"
-    );
+        .map(|s| s.parse::<u32>())
+        .transpose()?
+        .unwrap_or(if benchmark { 200 } else { 500 });
+    ensure!((1..=100000).contains(&count), "expected 1..100000 samples");
+    let (suite, size) = if benchmark {
+        (
+            Some(suite::Plan::parse(count, args.next(), args.next())?),
+            0,
+        )
+    } else {
+        let n = args
+            .next()
+            .unwrap_or_else(|| "64".into())
+            .parse::<usize>()?;
+        ensure!(
+            (protocol::HEADER..=protocol::MTU).contains(&n),
+            "expected 12..1200 bytes"
+        );
+        (None, n)
+    };
+    ensure!(args.next().is_none(), "too many arguments. See --help");
     let addr = if target == "auto" {
         discover().await?
     } else {
@@ -84,6 +102,12 @@ async fn main() -> Result<()> {
         Ok(input.as_bytes().try_into().unwrap())
     })
     .await?;
+    if let Some(plan) = suite {
+        let result = plan.run(&session, &dir, target == "auto").await;
+        session.close();
+        ep.wait_idle().await;
+        return result;
+    }
     ensure!(
         size <= session.limit(),
         "negotiated maximum is {} bytes",
