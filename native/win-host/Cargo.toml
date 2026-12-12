@@ -1,0 +1,10 @@
+[package]
+name = "win-host"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+protocol = { path = "../../crates/protocol" }
+core-net = { path = "../../crates/core-net" }
+tokio = { workspace = true }
+tracing = { workspace = true }

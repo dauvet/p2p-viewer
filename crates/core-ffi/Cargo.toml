@@ -1,0 +1,12 @@
+[package]
+name = "core-ffi"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+protocol = { path = "../protocol" }
+core-net = { path = "../core-net" }
+tokio = { workspace = true }
