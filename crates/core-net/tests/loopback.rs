@@ -1,0 +1,95 @@
+use anyhow::Result;
+use core_net::{accept, connect_on, host, video};
+use protocol::InputEvent;
+use std::{net::SocketAddr, time::Duration};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn authenticated_loopback() -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(20), run(true)).await?
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires OS UDP loopback"]
+async fn udp_loopback() -> Result<()> {
+    tokio::time::timeout(Duration::from_secs(20), run(false)).await?
+}
+mod support;
+async fn run(simulated: bool) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (server, hash) = host(dir.path(), 0)?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr()?.port()));
+    for attempt in 0..3 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ep = server.clone();
+        let task = tokio::spawn(async move {
+            let c = ep.accept().await.unwrap().await?;
+            accept(c, |pin| tx.send(pin).unwrap()).await
+        });
+        let result = connect_on(
+            support::client(&server, simulated)?,
+            addr,
+            dir.path(),
+            |fp, first| {
+                assert_eq!(fp, hash);
+                assert_eq!(first, attempt < 2);
+                let mut pin = rx.recv_timeout(Duration::from_secs(2))?;
+                if attempt == 0 {
+                    pin[0] = if pin[0] == b'0' { b'1' } else { b'0' }
+                }
+                Ok(pin)
+            },
+        )
+        .await;
+        let remote = task.await?;
+        if attempt == 0 {
+            assert!(result.is_err() && remote.is_err());
+            assert!(!dir.path().join("peer.sha256").exists());
+            continue;
+        }
+        let (ep, client) = result?;
+        let host = remote?;
+        let key = InputEvent::Key {
+            scan_code: 42,
+            down: false,
+        };
+        client.send_input(&key).await?;
+        assert_eq!(host.recv_input().await?, key);
+        let data = vec![9; 3000];
+        let mut state = video::Depacketizer::default();
+        for id in [1, 3] {
+            host.send_video(&data, id, 1).await?;
+            assert_eq!(client.recv_video(&mut state).await?.chunks.concat(), data);
+        }
+        assert!(host.recv_control().await? == protocol::ControlMessage::RequestIDR);
+        assert!(client
+            .ping(6, 64, Duration::from_millis(30))
+            .await?
+            .is_none());
+        let echo = tokio::spawn(async move { host.echo().await });
+        let rtt = client
+            .ping(7, client.limit(), Duration::from_secs(1))
+            .await?;
+        assert!(rtt.is_some());
+        if !simulated {
+            println!("UDP loopback RTT {rtt:?}");
+        }
+        client.close();
+        echo.await??;
+        ep.wait_idle().await;
+    }
+    let (_, same) = host(dir.path(), 0)?;
+    assert_eq!(hash, same);
+    let other = tempfile::tempdir()?;
+    let (changed, _) = host(other.path(), 0)?;
+    let target = SocketAddr::from(([127, 0, 0, 1], changed.local_addr()?.port()));
+    let ep = support::client(&changed, simulated)?;
+    let worker = tokio::spawn(async move {
+        let _ = changed.accept().await.unwrap().await;
+    });
+    let result = connect_on(ep, target, dir.path(), |_, _| {
+        panic!("changed certificate must fail before PIN")
+    })
+    .await;
+    assert!(result.is_err());
+    worker.await?;
+    Ok(())
+}

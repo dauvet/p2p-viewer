@@ -13,10 +13,12 @@
 ## 2. Implementation Phases
 
 ### Phase 1: Core Network & Protocol (`crates/protocol`, `crates/core-net`)
-- [ ] Define packet structs in `crates/protocol`.
-- [ ] Implement QUIC Server/Client with Datagram Packetizer/Depacketizer.
-- [ ] Implement mDNS discovery (`_p2pviewer._udp.local.`) and 6-digit PIN pairing.
-- **DoD:** Mac & Windows CLI test binaries discover each other on LAN, pair via PIN, and achieve < 2ms Datagram RTT.
+- [x] Define packet structs in `crates/protocol`.
+- [x] Implement QUIC Server/Client with Datagram Packetizer/Depacketizer.
+- [x] Implement mDNS discovery (`_p2pviewer._udp.local.`) and 6-digit PIN pairing.
+- [ ] **DoD:** Mac & Windows CLI test binaries discover each other on LAN, pair via PIN, and achieve < 2ms Datagram RTT.
+
+**Verification pending** — use the [Phase 1 LAN test](../crates/core-net/README.md) on physical machines. Simulated QUIC tests do not establish LAN RTT or multicast reachability.
 
 ### Phase 2: Windows Capture & Hardware Encode (`native/win-hwenc`, `native/win-host`)
 - [ ] Implement DXGI Desktop Duplication in C++20.

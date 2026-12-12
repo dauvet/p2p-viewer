@@ -17,3 +17,21 @@
 ## 3. Reliable Streams
 - **Uni-Stream (Client -> Host):** `InputEvent` (KeyDown, KeyUp with Hardware ScanCode; MouseButtonDown/Up; MouseWheel).
 - **Bi-Stream (Control):** Handshake `Capabilities`, PIN Pairing, `RequestIDR`, Monitor Switch, Clipboard Sync.
+
+## 4. Phase 1 wire format (version 1)
+
+All integers are big-endian. The maximum application datagram is the smaller of 1200 bytes and the two advertised Quinn limits. Subtract the 12-byte header before splitting a video frame. A receiver accepts at most 8192 nonempty chunks per frame. Frame identifiers advance modulo 2^32. A newer frame replaces an incomplete one. A gap or incomplete predecessor triggers RequestIDR.
+
+Ping and pong use type 0x04, chunk 0 of 1, zero flags and reserved bytes. The host echoes the entire probe unchanged. The client matches the complete payload and sequence ID against its one outstanding probe.
+
+The client opens the first bidirectional stream. Both peers exchange capabilities before pairing. Each row below has a fixed length including its opcode.
+
+| Direction | Bytes | Encoding |
+| --- | ---: | --- |
+| Client then host | 4 | 0x01, version u8, maximum datagram u16 |
+| Client to host | 7 | 0x02, six ASCII digits, FIN |
+| Host to client | 2 | 0x03, result u8 (0 rejected, 1 accepted), FIN |
+
+Each later control message occupies a fresh bidirectional stream terminated by FIN. Opcodes are 0x04 for RequestIDR, 0x05 plus monitor u16, 0x06 plus text bytes and 0x07 plus image bytes. Clipboard payloads must be smaller than 10,000,000 bytes.
+
+Each reliable input event occupies one unidirectional stream terminated by FIN. Opcodes 1 and 2 carry a u16 scan code for key down and up. Opcodes 3 and 4 carry a u8 button for down and up. Opcode 5 carries a signed i32 wheel delta. Process streams in opening order.

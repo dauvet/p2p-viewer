@@ -1,0 +1,63 @@
+use anyhow::{ensure, Result};
+use core_net::{accept, discovery::Discovery, host};
+use std::{env, time::Duration};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let arg = args.next().unwrap_or_else(|| "45321".into());
+    if arg == "--help" {
+        println!("host_cli [port]");
+        return Ok(());
+    }
+    ensure!(args.next().is_none(), "usage: host_cli [port]");
+    let dir = core_net::state_dir()?;
+    let (ep, hash) = host(&dir, arg.parse()?)?;
+    let port = ep.local_addr()?.port();
+    let name = format!("p2p-{}", &hash[..12]);
+    println!("Host {name} | UDP {port}\nSHA-256 {hash}");
+    let mdns = Discovery::new()
+        .and_then(|d| {
+            d.advertise(&name, port)?;
+            Ok(d)
+        })
+        .map_err(|e| eprintln!("mDNS unavailable ({e}), use IP:{port}"))
+        .ok();
+    if mdns.is_some() {
+        println!("Advertising {} via {}", name, core_net::discovery::SERVICE)
+    }
+    println!("Waiting for a client. Press Ctrl+C to stop.");
+    tokio::select! {
+        signal = tokio::signal::ctrl_c() => signal?,
+        _ = listen(&ep) => {}
+    }
+    ep.close(0u32.into(), b"shutdown");
+    ep.wait_idle().await;
+    Ok(())
+}
+
+// Serial sessions keep the displayed challenge unambiguous.
+async fn listen(ep: &quinn::Endpoint) {
+    while let Some(incoming) = ep.accept().await {
+        let addr = incoming.remote_address();
+        if let Err(error) = serve(incoming).await {
+            eprintln!("{addr}: {error:#}");
+        } else {
+            println!("Client disconnected");
+        }
+    }
+}
+
+async fn serve(incoming: quinn::Incoming) -> Result<()> {
+    let addr = incoming.remote_address();
+    let conn = tokio::time::timeout(Duration::from_secs(8), incoming).await??;
+    let session = accept(conn, |pin| {
+        println!(
+            "Client {addr} | PIN {} (one use, 60s)",
+            String::from_utf8_lossy(&pin)
+        );
+    })
+    .await?;
+    println!("Paired {addr} | datagram limit {} B", session.limit());
+    session.echo().await
+}
