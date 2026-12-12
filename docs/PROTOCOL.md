@@ -86,3 +86,7 @@ Only tune and tune-pattern use RV22. After PIN pairing the client opens the RV21
 The host sends a zero-based trial byte in this order: baseline, paced, gop, priority, rate, dual, combined, combined-dual. The client measures idle echoes for 3 seconds on the selected connection, drains replies for 300 ms and sends byte 3. The host initializes AMF and sends byte 0 (AVC). Loaded traffic follows RV21. Frame IDs and wheel IDs reserve the high byte for the trial number. Idle wheel IDs also set bit 31. Low 24 bits count frames or probes independently. Ignore previous trial IDs. The host sends the RV21 summary, the client drains and replies with byte 1 after writing reports. The final byte 2 and FIN close the suite as in RV21. No input is injected.
 
 The client records nearest-rank RTT p95 and p99 for timely replies, counts timeouts separately and subtracts each idle p95 from the loaded p95. This delta is a comparison statistic, not per-probe latency. Experiment selection is local to the host command and does not change the defaults for RV21 or normal streaming.
+
+### RV22 focused verification
+
+In the RV22 response flags byte, bit 0 indicates a synthetic pattern and bit 1 selects the focused suite. Reject other bits. The full suite retains flags 0 and 1. With flags 2 or 3 use trial IDs 0, 1 and 5 in order, keeping their original high-byte tags for video and probes. The client command remains tune. Older clients reject the new flags. RV21 is unchanged.

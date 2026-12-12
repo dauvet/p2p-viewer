@@ -46,9 +46,9 @@ pub struct Host {
 }
 impl Host {
     pub async fn accept(s: &Session, secs: u64, pattern: bool) -> Result<Self> {
-        Self::handshake(s, secs, pattern, MAGIC).await
+        Self::handshake(s, secs, u8::from(pattern), MAGIC).await
     }
-    async fn handshake(s: &Session, secs: u64, pattern: bool, expected: &[u8; 4]) -> Result<Self> {
+    async fn handshake(s: &Session, secs: u64, flags: u8, expected: &[u8; 4]) -> Result<Self> {
         ensure!((1..=3600).contains(&secs), "invalid duration");
         timeout(SETUP, async {
             let (mut tx, mut rx) = s.conn.accept_bi().await?;
@@ -57,7 +57,7 @@ impl Host {
             ensure!(&magic == expected, "client and host benchmark modes differ");
             tx.write_all(expected).await?;
             tx.write_all(&(secs as u16).to_be_bytes()).await?;
-            tx.write_all(&[pattern as u8]).await?;
+            tx.write_all(&[flags]).await?;
             Ok(Self {
                 tx,
                 rx,

@@ -1,6 +1,6 @@
 use anyhow::{bail, ensure, Context, Result};
 use core_net::live::{
-    tune::{Trial, CASES},
+    tune::{Suite, Trial, CASES},
     Host, Sender,
 };
 use core_net::{discovery::Discovery, stress::Meter, Session};
@@ -115,13 +115,18 @@ pub async fn run() -> Result<()> {
             | "live-pattern"
             | "tune"
             | "tune-pattern"
+            | "verify"
+            | "verify-pattern"
     ) {
+        println!("win-host verify|verify-pattern [seconds_per_case=300] [port=45321]");
         println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
         println!("win-host live|live-pattern [seconds_per_codec=300] [port=45321]");
         println!("win-host bench|serve|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
         return Ok(());
     }
-    let tune = matches!(mode.as_str(), "tune" | "tune-pattern");
+    let verify = matches!(mode.as_str(), "verify" | "verify-pattern");
+    let suite = if verify { Suite::Verify } else { Suite::Full };
+    let tune = verify || matches!(mode.as_str(), "tune" | "tune-pattern");
     let live = tune || matches!(mode.as_str(), "live" | "live-pattern");
     let fps = if live {
         60
@@ -135,7 +140,14 @@ pub async fn run() -> Result<()> {
     };
     let secs = args
         .next()
-        .unwrap_or_else(|| if live && !tune { "300" } else { "30" }.into())
+        .unwrap_or_else(|| {
+            if verify || (live && !tune) {
+                "300"
+            } else {
+                "30"
+            }
+            .into()
+        })
         .parse::<u64>()?;
     let port = args
         .next()
@@ -147,7 +159,7 @@ pub async fn run() -> Result<()> {
     );
     let source = match mode.as_str() {
         "pattern" | "test-stream" => Source::Pattern1080,
-        "pattern1440" | "live-pattern" | "tune-pattern" => Source::Pattern1440,
+        "pattern1440" | "live-pattern" | "tune-pattern" | "verify-pattern" => Source::Pattern1440,
         _ => Source::Desktop,
     };
     if matches!(mode.as_str(), "bench" | "pattern" | "pattern1440") {
@@ -157,14 +169,14 @@ pub async fn run() -> Result<()> {
     let port = ep.local_addr()?.port();
     let label = if matches!(
         mode.as_str(),
-        "test-stream" | "live-pattern" | "tune-pattern"
+        "test-stream" | "live-pattern" | "tune-pattern" | "verify-pattern"
     ) {
         "GPU pattern"
     } else {
         "first active AMD desktop"
     };
     let total = if tune {
-        secs * CASES.len() as u64
+        secs * suite.indices().len() as u64
     } else if live {
         secs * 2
     } else {
@@ -194,7 +206,7 @@ pub async fn run() -> Result<()> {
     println!("Sharing {label} with {addr}. Ctrl+C to stop.");
     let result = async {
         let mut channel = if tune {
-            Some(Host::tune(&session, &ep, secs, mode == "tune-pattern").await?)
+            Some(Host::tune(&session, &ep, secs, mode.ends_with("-pattern"), suite).await?)
         } else if live {
             Some(Host::accept(&session, secs, mode == "live-pattern").await?)
         } else {
@@ -214,8 +226,13 @@ pub async fn run() -> Result<()> {
         }
         if tune {
             let ch = channel.as_mut().context("missing RV22 session")?;
-            for (index, case) in CASES.iter().enumerate() {
-                println!("Trial {} of {} | {}", index + 1, CASES.len(), case.name);
+            for (position, &index) in suite.indices().iter().enumerate() {
+                println!(
+                    "Trial {} of {} | {}",
+                    position + 1,
+                    suite.indices().len(),
+                    CASES[index].name
+                );
                 ch.begin(index).await?;
                 capture(Some(&session), fps, false, secs, source, Some(ch), &refresh).await?;
             }

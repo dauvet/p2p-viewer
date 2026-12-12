@@ -109,3 +109,20 @@ Check the fingerprint and pair once. Each trial has a 3-second idle measurement,
 | combined-dual | Combined settings plus the separate input connection |
 
 Find tune.json, comparison.csv, and per-trial idle input, loaded input and frame CSVs in the printed tune-* folder. The JSON and comparison table are sufficient for a first review. Check for eight completed rows. A short or synthetic run cannot qualify for the five-minute verdict. Use tune 300 for a full run (about 41 minutes). Also check for missing probe samples against 50 Hz. A low RTT with falling FPS, many skipped probes or reduced bitrate is a tradeoff. Repeat before selecting a default. No decoded quality or presentation latency is measured.
+
+### Focused validation after the first Wi-Fi run
+
+Update both checkouts. Run the following in the unlocked Windows session using the same 1440p60 motion loop throughout.
+
+~~~powershell
+.\scripts\build-win.ps1
+.\target\release\win-host.exe verify
+~~~
+
+On the Mac use the existing client command after pulling the matching version.
+
+~~~sh
+cargo run --release --locked -p core-net --example client_cli -- tune 192.168.88.102:45321
+~~~
+
+One PIN covers baseline, paced and dual, each with 3 seconds idle plus 300 seconds of capture. Allow about 15.5 minutes. Check the printed tune-* directory for three entries in tune.json and comparison.csv. Use verify-pattern 3 for a short GPU-only smoke test. Use tune on Windows for the original eight trials.

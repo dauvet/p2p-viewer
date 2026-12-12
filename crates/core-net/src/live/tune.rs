@@ -141,9 +141,42 @@ impl Trial {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suite {
+    Full,
+    Verify,
+}
+impl Suite {
+    pub fn indices(self) -> &'static [usize] {
+        match self {
+            Self::Full => &[0, 1, 2, 3, 4, 5, 6, 7],
+            Self::Verify => &[0, 1, 5],
+        }
+    }
+    fn flags(self, pattern: bool) -> u8 {
+        u8::from(pattern) | (u8::from(self == Self::Verify) << 1)
+    }
+    fn decode(flags: u8) -> Result<(Self, bool)> {
+        ensure!(flags <= 3, "unknown RV22 flags");
+        Ok((
+            if flags & 2 != 0 {
+                Self::Verify
+            } else {
+                Self::Full
+            },
+            flags & 1 != 0,
+        ))
+    }
+}
 impl Host {
-    pub async fn tune(s: &Session, ep: &Endpoint, secs: u64, pattern: bool) -> Result<Self> {
-        let mut host = Self::handshake(s, secs, pattern, MAGIC22).await?;
+    pub async fn tune(
+        s: &Session,
+        ep: &Endpoint,
+        secs: u64,
+        pattern: bool,
+        suite: Suite,
+    ) -> Result<Self> {
+        let mut host = Self::handshake(s, secs, suite.flags(pattern), MAGIC22).await?;
         let conn = timeout(SETUP, async {
             let (tx, mut rx) = s.conn.accept_bi().await?;
             ensure!(
@@ -179,10 +212,10 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
     timeout(SETUP, rx.read_exact(&mut header)).await??;
     let secs = u16::from_be_bytes([header[4], header[5]]) as u64;
     ensure!(
-        &header[..4] == MAGIC22 && (1..=3600).contains(&secs) && header[6] <= 1,
+        &header[..4] == MAGIC22 && (1..=3600).contains(&secs),
         "expected win-host tune"
     );
-    let pattern = header[6] == 1;
+    let (suite, pattern) = Suite::decode(header[6])?;
     let link = Link::open(s, ep).await?;
     let side = Session {
         conn: link.side.clone(),
@@ -198,7 +231,8 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
     let mut csv = BufWriter::new(fs::File::create(dir.join("comparison.csv"))?);
     writeln!(csv,"case,pattern,seconds,dual,idle_p95_ms,input_p95_ms,p95_delta_ms,input_p99_ms,timeouts,encoded_fps,complete_pct,encode_p95_ms,cpu_pct,received_mbps,final_mbps,idrs,sender_drops,missing_datagrams")?;
     let ms = |x: Option<f64>| x.map(|v| format!("{v:.3}")).unwrap_or_default();
-    for (i, p) in CASES.iter().enumerate() {
+    for (position, &i) in suite.indices().iter().enumerate() {
+        let p = &CASES[i];
         let mut tag = [0];
         timeout(SETUP, rx.read_exact(&mut tag)).await??;
         ensure!(tag == [i as u8], "unexpected trial");
@@ -206,8 +240,8 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
         let base = (i as u32) << 24;
         println!(
             "{}/{} {} | idle then {secs}s AVC",
-            i + 1,
-            CASES.len(),
+            position + 1,
+            suite.indices().len(),
             p.name
         );
         let idle_start = Instant::now();
@@ -279,6 +313,27 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn suite_flags_preserve_trial_ids() {
+        for suite in [Suite::Full, Suite::Verify] {
+            for pattern in [false, true] {
+                assert_eq!(
+                    Suite::decode(suite.flags(pattern)).unwrap(),
+                    (suite, pattern)
+                );
+            }
+        }
+        assert!(Suite::decode(4).is_err());
+        assert!(Suite::Full.indices().iter().copied().eq(0..CASES.len()));
+        assert_eq!(
+            Suite::Verify
+                .indices()
+                .iter()
+                .map(|&i| CASES[i].name)
+                .collect::<Vec<_>>(),
+            ["baseline", "paced", "dual"]
+        );
+    }
     #[test]
     fn cases_isolate_one_change_before_combining() {
         let names = CASES
