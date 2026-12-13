@@ -69,8 +69,6 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
         char *error = pv_browse((__bridge void *)result, found);
         NSString *message = error ? [NSString stringWithUTF8String:error] : nil;
         pv_error_free(error);
-        self.finalSummary = self.decoder.sessionSummary;
-        self.decoder = nil;
         dispatch_async(dispatch_get_main_queue(), ^{ completion(result, message); });
     });
 }
@@ -150,6 +148,8 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
         char *error = self.decoder.failure ? NULL : pv_view(address.UTF8String, callbacks);
         NSString *message = self.decoder.failure ?: (error ? [NSString stringWithUTF8String:error] : @"Stream ended");
         pv_error_free(error);
+        self.finalSummary = self.decoder.sessionSummary;
+        self.decoder = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!self.cancelled) ended(message);
             self.challengeBlock = nil;
