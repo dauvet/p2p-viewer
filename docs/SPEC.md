@@ -301,7 +301,8 @@ Lag-63 Pearson correlations of per-second counts of RTT >=20 ms were -0.020 (lon
 - [x] Record M5 internal ProMotion H.264 pattern snapshots. With VSync on/off, Mac total was 24.67/17.75 ms and presentation was 22.37/15.52 ms at approximately 60 FPS. These individual HUD windows do not establish sustained latency or panel refresh.
 - [x] Compare VSync and display-link preference on the M5 internal ProMotion screen. The host encoded 7,198 H.264 1080p pattern frames in 120 s (59.98 FPS, 1.29 Mbps, zero sender drops). Native discovery resolved the Windows host.
 - [x] Repeat with 2560x1440 desktop capture. Off/High remains the provisional default for displays advertising at least 120 Hz. The 180 s run encoded 10,365 frames (57.58 FPS, 12.84 Mbps), including 351 IDRs. The sender dropped 97 frames and finished at 11 Mbps. Encode p50/p95/max was 6.465/12.501/89.558 ms.
-- [ ] Recheck 1440p after suppressing duplicate viewer IDR requests. Separate backlog drops from send timeouts. Partial sends are a subset of timeouts. IDR drops overlap both causes. A pending sender retry takes precedence over a simultaneous peer request.
+- [x] Recheck 1440p after suppressing duplicate viewer IDR requests. In 180.01 s the host encoded 10,396 frames (57.75 FPS). All 113 local drops exceeded the queue threshold, including 22 IDRs. No send timed out. Peak backlog was 459,456 bytes, with 113 sender retries and 8 peer refreshes after startup. Final target was 11 Mbps. Encode p95 was 7.680 ms.
+- [ ] Repeat this desktop run with bounded backlog rechecks. Compare admitted retries, late wakes, drops, delivered FPS and Mac latency. Separate backlog drops from send timeouts. Partial sends are a subset of timeouts. IDR drops overlap both causes. A pending sender retry takes precedence over a simultaneous peer request.
 
 | Desktop mode | FPS shown | Mac p50 (ms) | Mac p95 (ms) |
 | --- | ---: | ---: | ---: |

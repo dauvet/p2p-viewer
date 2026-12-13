@@ -50,7 +50,11 @@ Remove-NetFirewallRule -Name P2PViewer-AMF-Test
 
 Capture holds one DXGI surface through AMF output. Encode timing begins after acquisition and ends when compressed bytes are ready. Process CPU includes all threads, normalized by available logical CPUs, with the one-core figure also printed. Compare local and paired results separately. Neither measures glass-to-glass latency.
 
-Video uses one paired QUIC connection, starting at 25 Mbps CBR. The host skips frames above one average frame of queued data and stops sending remaining chunks after a one-frame timeout. Local drops force a fresh IDR. The rate target falls by 20% on sustained pressure (500 ms cooldown, 10 Mbps floor) and recovers by 1 Mbps every three seconds without a reduction. A client RequestIDR takes effect on the next available frame. This controller observes sender pressure only. A periodic IDR also refreshes codec headers every 60 or 120 encoded frames.
+Video uses one paired QUIC connection, starting at 25 Mbps CBR. The queue threshold is one average frame at the current target bitrate. For H.264 at 60 FPS, serve and test-stream recheck excess backlog in 250 microsecond steps for up to 1 ms, subtracting that time from the send timeout. The retry allowance excludes measured encode time and reserves 7 ms for an IDR or 1 ms for a delta frame. Other modes reject excess backlog immediately. A late wake rejects the frame even if the queue drained. The one-frame send timeout also bounds partial sends.
+
+The recheck log separates admitted retries from late wakes and frames without time to retry. An admission can still time out during submission. Counts reflect local queue pressure, not delivery at the receiver.
+
+Local drops force a fresh IDR. The rate target falls by 20% on a drop outside the cooldown (500 ms cooldown, 10 Mbps floor) and recovers by 1 Mbps every three seconds without a reduction. A client RequestIDR takes effect on the next available frame. This controller observes sender pressure only. A periodic IDR also refreshes codec headers every 60 or 120 encoded frames.
 
 For desktop runs, DXGI mode shows the reported output refresh rate when available. Acquired includes pointer-only events. Merged updates count additional accumulated frames per acquisition. Timeouts mean no frame was returned within the wait interval. Total wait includes timeouts. Late starts and skipped slots measure scheduling delays and can overlap with slow acquisition or encoding. Sender drops only concern network transmission and are always zero in bench mode.
 

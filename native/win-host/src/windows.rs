@@ -290,6 +290,94 @@ pub async fn run() -> Result<()> {
     result
 }
 
+#[derive(Default)]
+struct DrainStats {
+    attempts: u64,
+    recovered: u64,
+    expired: u64,
+    no_slack: u64,
+    max_wait: Duration,
+}
+
+impl DrainStats {
+    // Called only when the initial backlog exceeds one average frame.
+    // The capture thread owns the AMF buffer. QUIC drains on runtime workers.
+    fn recheck(
+        &mut self,
+        slack: Duration,
+        budget: usize,
+        mut sample: impl FnMut(Duration) -> (Duration, usize),
+    ) -> bool {
+        let limit = slack.min(Duration::from_millis(1));
+        let step = Duration::from_micros(250);
+        if limit < step {
+            self.no_slack += 1;
+            return false;
+        }
+        self.attempts += 1;
+        let mut elapsed = Duration::ZERO;
+        while elapsed + step <= limit {
+            let (observed, backlog) = sample(step);
+            self.max_wait = self.max_wait.max(observed);
+            if observed > limit {
+                self.expired += 1;
+                return false;
+            }
+            if backlog <= budget {
+                self.recovered += 1;
+                return true;
+            }
+            elapsed = observed.max(elapsed + step);
+        }
+        false
+    }
+}
+
+#[test]
+fn backlog_bursts_and_sustained_pressure() {
+    let mut stats = DrainStats::default();
+    let mut admitted = 0;
+    for frame in 0..10_000 {
+        let mut polls = 0;
+        let ok = stats.recheck(Duration::from_millis(4), 52083, |step| {
+            polls += 1;
+            (
+                step * polls,
+                if frame % 2 == 0 && polls == 2 {
+                    52083
+                } else {
+                    459456
+                },
+            )
+        });
+        assert_eq!(polls, if ok { 2 } else { 4 });
+        admitted += usize::from(ok);
+    }
+    assert_eq!(admitted, 5000);
+    assert_eq!(stats.recovered, 5000);
+    assert_eq!(stats.max_wait, Duration::from_millis(1));
+}
+
+#[test]
+fn backlog_check_rejects_late_wakes_and_preserves_send_reserve() {
+    let mut stats = DrainStats::default();
+    assert!(!stats.recheck(Duration::from_micros(249), 10, |_| panic!("no slack")));
+    assert!(!stats.recheck(Duration::from_micros(400), 10, |_| (
+        Duration::from_micros(401),
+        0
+    )));
+    assert!(stats.recheck(Duration::from_micros(250), 10, |step| (step, 0)));
+    assert_eq!(
+        (
+            stats.attempts,
+            stats.no_slack,
+            stats.expired,
+            stats.recovered
+        ),
+        (2, 1, 1, 1)
+    );
+}
+
 async fn capture(
     session: Option<&Session>,
     fps: u32,
@@ -308,7 +396,9 @@ async fn capture(
         ch.start(hevc).await?;
     }
     let mut default_trial = Trial::default();
-    if channel.is_none() && session.is_some() && !hevc && fps == 60 {
+    let paced_viewer = channel.is_none() && session.is_some() && !hevc && fps == 60;
+    let mut drain = DrainStats::default();
+    if paced_viewer {
         default_trial.profile = core_net::live::tune::STREAM_PROFILE;
         println!("H.264 60 FPS | paced IDR | paired input link on demand");
     }
@@ -377,13 +467,27 @@ async fn capture(
             let backlog = capacity.saturating_sub(free);
             let budget = rate as usize * 125000 / fps as usize;
             peak_backlog = peak_backlog.max(backlog);
-            let sent = if backlog > budget {
+            let check_start = Instant::now();
+            let admitted = backlog <= budget
+                || (paced_viewer && {
+                    // Leave time for IDR pacing plus submission. Do not extend the send timeout.
+                    let reserve = if flags & 1 != 0 { 7 } else { 1 };
+                    let slack = period.saturating_sub(
+                        Duration::from_micros(us.into()) + Duration::from_millis(reserve),
+                    );
+                    drain.recheck(slack, budget, |step| {
+                        std::thread::sleep(step);
+                        let pending = capacity.saturating_sub(s.video_space());
+                        (check_start.elapsed(), pending)
+                    })
+                });
+            let sent = if !admitted {
                 backlog_drops += 1;
                 false
             } else {
                 let before = queued;
                 match tokio::time::timeout(
-                    period,
+                    period.saturating_sub(check_start.elapsed()),
                     trial.send(s, data, base | id, flags, &mut queued),
                 )
                 .await
@@ -444,6 +548,10 @@ async fn capture(
         times[n - 1] as f64 / 1000.
     );
     if session.is_some() {
+        if paced_viewer {
+            println!("Backlog recheck | attempts {} | admitted {} | late wakes {} | no slack {} | max wait {:.3} ms",
+                drain.attempts, drain.recovered, drain.expired, drain.no_slack, drain.max_wait.as_secs_f64()*1000.);
+        }
         println!("Sender drops by cause | backlog {backlog_drops} | timeout {timeouts} (partial {partial}) | IDR drops {key_drops} | peak backlog {peak_backlog} B");
         println!(
             "Forced IDR after startup | sender retry {retry_keys} | peer refresh {requested_keys}"
