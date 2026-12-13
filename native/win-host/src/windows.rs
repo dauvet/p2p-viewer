@@ -117,15 +117,25 @@ pub async fn run() -> Result<()> {
             | "tune-pattern"
             | "verify"
             | "verify-pattern"
+            | "isolate"
+            | "isolate-pattern"
     ) {
+        println!("win-host isolate|isolate-pattern [seconds_per_phase=300] [port=45321]");
         println!("win-host verify|verify-pattern [seconds_per_case=300] [port=45321]");
         println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
         println!("win-host live|live-pattern [seconds_per_codec=300] [port=45321]");
         println!("win-host bench|serve|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
         return Ok(());
     }
-    let verify = matches!(mode.as_str(), "verify" | "verify-pattern");
-    let suite = if verify { Suite::Verify } else { Suite::Full };
+    let isolate = matches!(mode.as_str(), "isolate" | "isolate-pattern");
+    let verify = isolate || matches!(mode.as_str(), "verify" | "verify-pattern");
+    let suite = if isolate {
+        Suite::Isolate
+    } else if verify {
+        Suite::Verify
+    } else {
+        Suite::Full
+    };
     let tune = verify || matches!(mode.as_str(), "tune" | "tune-pattern");
     let live = tune || matches!(mode.as_str(), "live" | "live-pattern");
     let fps = if live {
@@ -159,7 +169,9 @@ pub async fn run() -> Result<()> {
     );
     let source = match mode.as_str() {
         "pattern" | "test-stream" => Source::Pattern1080,
-        "pattern1440" | "live-pattern" | "tune-pattern" | "verify-pattern" => Source::Pattern1440,
+        "pattern1440" | "live-pattern" | "tune-pattern" | "verify-pattern" | "isolate-pattern" => {
+            Source::Pattern1440
+        }
         _ => Source::Desktop,
     };
     if matches!(mode.as_str(), "bench" | "pattern" | "pattern1440") {
@@ -169,7 +181,7 @@ pub async fn run() -> Result<()> {
     let port = ep.local_addr()?.port();
     let label = if matches!(
         mode.as_str(),
-        "test-stream" | "live-pattern" | "tune-pattern" | "verify-pattern"
+        "test-stream" | "live-pattern" | "tune-pattern" | "verify-pattern" | "isolate-pattern"
     ) {
         "GPU pattern"
     } else {
@@ -233,7 +245,9 @@ pub async fn run() -> Result<()> {
                     suite.indices().len(),
                     CASES[index].name
                 );
-                ch.begin(index).await?;
+                let idle = suite.idle(index, secs);
+                println!("Waiting {idle:?} for input probes without desktop capture.");
+                ch.begin(index, idle).await?;
                 capture(Some(&session), fps, false, secs, source, Some(ch), &refresh).await?;
             }
         } else {

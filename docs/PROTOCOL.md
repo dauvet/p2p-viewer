@@ -81,7 +81,7 @@ After each case the host sends a big-endian u32 byte count followed by up to 409
 
 ## 10. Paired H.264 tuning trials (RV22)
 
-Only tune and tune-pattern use RV22. After PIN pairing the client opens the RV21-style stream with RV22 as both signatures. Duration is seconds per loaded trial. On a second stream the client performs the LK12 handshake described above. Both connections stay paired for the entire comparison. Only synthetic wheel echoes in dual cases use the secondary connection.
+The tune, verify and isolate suites use RV22. After PIN pairing the client opens the RV21-style stream with RV22 as both signatures. Duration is seconds per loaded trial. On a second stream the client performs the LK12 handshake described above. Both connections stay paired for the entire comparison. Only synthetic wheel probes and echoes in dual cases use the secondary connection.
 
 The host sends a zero-based trial byte in this order: baseline, paced, gop, priority, rate, dual, combined, combined-dual. The client measures idle echoes for 3 seconds on the selected connection, drains replies for 300 ms and sends byte 3. The host initializes AMF and sends byte 0 (AVC). Loaded traffic follows RV21. Frame IDs and wheel IDs reserve the high byte for the trial number. Idle wheel IDs also set bit 31. Low 24 bits count frames or probes independently. Ignore previous trial IDs. The host sends the RV21 summary, the client drains and replies with byte 1 after writing reports. The final byte 2 and FIN close the suite as in RV21. No input is injected.
 
@@ -89,4 +89,8 @@ The client records nearest-rank RTT p95 and p99 for timely replies, counts timeo
 
 ### RV22 focused verification
 
-In the RV22 response flags byte, bit 0 indicates a synthetic pattern and bit 1 selects the focused suite. Reject other bits. The full suite retains flags 0 and 1. With flags 2 or 3 use trial IDs 0, 1 and 5 in order, keeping their original high-byte tags for video and probes. The client command remains tune. Older clients reject the new flags. RV21 is unchanged.
+In the RV22 response flags byte, bit 0 indicates a synthetic pattern. Bits 1 and 2 select full (00), verify (01) or isolate (10). Reject other values. The full suite retains flags 0 and 1. With flags 2 or 3 use trial IDs 0, 1 and 5 in order, keeping their original high-byte tags for video and probes. The client command remains tune. Older clients reject the new flags. RV21 is unchanged.
+
+### RV22 isolation suite
+
+Flags 4 and 5 select IDs 5 (dual) then 8 (paced-dual). Both use LK12 for input. Before ID 5, the no-video interval equals the negotiated trial duration. Before ID 8 it is 3 seconds. The ready timeout includes this interval. Both video trials use the negotiated duration. ID 8 adds only the 32-datagram IDR pacing schedule to ID 5. Existing suite flags and wire IDs are unchanged.

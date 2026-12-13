@@ -250,6 +250,25 @@ Both paced and dual met the frame, CPU, encode and timeout thresholds but missed
 
 Keep current defaults. Inspect per-probe and frame timestamps for clustered stalls, IDR overlap and persistent latency before deciding on another transport change. The summary files cannot distinguish these patterns or attribute them to Wi-Fi.
 
+#### RV22 timing analysis, 2026-12-13
+
+All nine client CSVs agree with the three 300 s summaries on nearest-rank input p95/p99 at CSV precision, complete frame and IDR counts and received payload rates. Loaded samples use the client clock from the case start. RTT percentiles exclude timeouts.
+
+All 58 baseline timeouts fall between 250.283 and 251.542 seconds (runs of 37, 1 and 20). Complete frame arrivals paused for 1,118.6 ms between consecutive IDs 14980 and 14981. There were 126 missing frame IDs across arrival gaps ending in [250,254) seconds, out of 162 incomplete or unsent frames. Omitting [250,260) still leaves input p95/p99 at 14.519/32.501 ms.
+
+| Case | p95 near IDR ms | p95 away ms | p95 before small frame ms | p95 before large frame ms |
+| --- | ---: | ---: | ---: | ---: |
+| baseline | 78.049 | 14.221 | 12.931 | 52.917 |
+| paced | 20.056 | 13.403 | 12.288 | 28.101 |
+| dual | 17.910 | 12.521 | 11.578 | 30.538 |
+
+Near means the probe was sent within 20 ms either side of a complete IDR arrival. Size groups use the next complete frame after the probe, below 16,000 or at least 100,000 bytes respectively. This is an association with client arrival times, not a measurement of encoder or queue causality.
+
+Count timely replies with RTT at least 20 ms per one-second send bin. In dual, five 3-second intervals starting at 22, 85, 148, 211 and 274 seconds contained 248 of 402 such probes (61.7% in 5% of the run). Outside these intervals p95/p99 were still 10.691/20.960 ms. The same lag appears with pacing (starts near 9, 72, 135, 199 and 262 seconds). Pearson correlation between bin counts 63 seconds apart after excluding near-IDR probes was 0.550, 0.735 and 0.809 respectively. Windows were selected after inspecting this run. This does not identify a source of periodic stalls.
+
+- [x] Add isolate mode and per-second timeline output without changing production defaults.
+- [ ] Check for recurrence with 300 s of input-only traffic on the bound secondary connection. Compare dual versus paced-dual with no other tuning changes. Preserve all probes for acceptance.
+
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
 - [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.
 - [ ] Create SwiftUI Xcode project bridging `core-ffi`.

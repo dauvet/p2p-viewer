@@ -32,7 +32,7 @@ const COMBINED: Profile = Profile {
     stable_rate: true,
     dual: false,
 };
-pub const CASES: [Profile; 8] = [
+pub const CASES: [Profile; 9] = [
     BASE,
     Profile {
         name: "paced",
@@ -64,6 +64,12 @@ pub const CASES: [Profile; 8] = [
         name: "combined-dual",
         dual: true,
         ..COMBINED
+    },
+    Profile {
+        name: "paced-dual",
+        paced: true,
+        dual: true,
+        ..BASE
     },
 ];
 
@@ -145,27 +151,39 @@ impl Trial {
 pub enum Suite {
     Full,
     Verify,
+    Isolate,
 }
 impl Suite {
     pub fn indices(self) -> &'static [usize] {
         match self {
             Self::Full => &[0, 1, 2, 3, 4, 5, 6, 7],
             Self::Verify => &[0, 1, 5],
+            Self::Isolate => &[5, 8],
+        }
+    }
+    pub fn idle(self, index: usize, secs: u64) -> Duration {
+        if self == Self::Isolate && index == 5 {
+            Duration::from_secs(secs)
+        } else {
+            IDLE
         }
     }
     fn flags(self, pattern: bool) -> u8 {
-        u8::from(pattern) | (u8::from(self == Self::Verify) << 1)
+        let suite = match self {
+            Self::Full => 0,
+            Self::Verify => 2,
+            Self::Isolate => 4,
+        };
+        suite | u8::from(pattern)
     }
     fn decode(flags: u8) -> Result<(Self, bool)> {
-        ensure!(flags <= 3, "unknown RV22 flags");
-        Ok((
-            if flags & 2 != 0 {
-                Self::Verify
-            } else {
-                Self::Full
-            },
-            flags & 1 != 0,
-        ))
+        let suite = match flags & !1 {
+            0 => Self::Full,
+            2 => Self::Verify,
+            4 => Self::Isolate,
+            _ => anyhow::bail!("unknown RV22 flags"),
+        };
+        Ok((suite, flags & 1 != 0))
     }
 }
 impl Host {
@@ -194,12 +212,12 @@ impl Host {
         host.side = Some(side);
         Ok(host)
     }
-    pub async fn begin(&mut self, index: usize) -> Result<()> {
+    pub async fn begin(&mut self, index: usize, idle: Duration) -> Result<()> {
         self.trial.profile = CASES[index];
         self.trial.base = (index as u32) << 24;
         self.tx.write_all(&[index as u8]).await?;
         let mut ready = [0];
-        timeout(IDLE + SETUP, self.rx.read_exact(&mut ready)).await??;
+        timeout(idle + SETUP, self.rx.read_exact(&mut ready)).await??;
         ensure!(ready == [3], "missing idle acknowledgement");
         Ok(())
     }
@@ -228,6 +246,11 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
     fs::create_dir(&dir)?;
     println!("Reports: {} | synthetic={pattern}", dir.display());
     let mut results = Vec::new();
+    let mut timeline = BufWriter::new(fs::File::create(dir.join("timeline.csv"))?);
+    writeln!(
+        timeline,
+        "case,phase,second,sent,timeouts,rtt_ge_20_ms,p95_ms,p99_ms"
+    )?;
     let mut csv = BufWriter::new(fs::File::create(dir.join("comparison.csv"))?);
     writeln!(csv,"case,pattern,seconds,dual,idle_p95_ms,input_p95_ms,p95_delta_ms,input_p99_ms,timeouts,encoded_fps,complete_pct,encode_p95_ms,cpu_pct,received_mbps,final_mbps,idrs,sender_drops,missing_datagrams")?;
     let ms = |x: Option<f64>| x.map(|v| format!("{v:.3}")).unwrap_or_default();
@@ -238,19 +261,21 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
         ensure!(tag == [i as u8], "unexpected trial");
         let input = if p.dual { &side } else { s };
         let base = (i as u32) << 24;
+        let idle_duration = suite.idle(i, secs);
         println!(
-            "{}/{} {} | idle then {secs}s AVC",
+            "{}/{} {} | {idle_duration:?} idle then {secs}s AVC",
             position + 1,
             suite.indices().len(),
             p.name
         );
         let idle_start = Instant::now();
         let idle = timeout(
-            IDLE + SETUP,
-            probes(input, base | 1 << 31, idle_start + IDLE),
+            idle_duration + SETUP,
+            probes(input, base | 1 << 31, idle_start + idle_duration),
         )
         .await??;
         let idle_stats = write_input(&dir, &format!("{}-idle", p.name), idle_start, &idle)?;
+        write_timeline(&mut timeline, p.name, "idle", idle_start, &idle)?;
         tx.write_all(&[3]).await?;
         timeout(Duration::from_secs(20), rx.read_exact(&mut tag)).await??;
         ensure!(tag == [0], "expected H.264");
@@ -263,6 +288,7 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
             )
         })
         .await??;
+        write_timeline(&mut timeline, p.name, "video", start, &loaded)?;
         let mut r = report(&dir, p.name, pattern, secs, start, frames, loaded)?;
         r.codec = "h264";
         r.meets_targets &= r.input_p99_ms.is_some_and(|v| v < 20.);
@@ -300,7 +326,7 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
             r.missing_datagrams
         )?;
         csv.flush()?;
-        results.push(serde_json::json!({"case":p.name,"dual":p.dual,"idle":idle_stats,"loaded":r,"p95_delta_ms":delta}));
+        results.push(serde_json::json!({"case":p.name,"dual":p.dual,"idle_seconds":idle_duration.as_secs(),"idle":idle_stats,"loaded":r,"p95_delta_ms":delta}));
         fs::write(dir.join("tune.json"), serde_json::to_vec_pretty(&results)?)?;
         tx.write_all(&[1]).await?;
     }
@@ -310,12 +336,43 @@ pub async fn run(s: &Session, ep: &Endpoint, root: &Path) -> Result<()> {
     ensure!(done == [2], "missing completion marker");
     Ok(())
 }
+// Group by actual send time. A missed tick must not shift all subsequent bins.
+fn write_timeline(
+    out: &mut impl Write,
+    name: &str,
+    phase: &str,
+    start: Instant,
+    mut probes: &[Probe],
+) -> Result<()> {
+    while let Some(first) = probes.first() {
+        let second = first.sent.duration_since(start).as_secs();
+        let count = probes.partition_point(|p| p.sent.duration_since(start).as_secs() == second);
+        let (current, rest) = probes.split_at(count);
+        let replies: Vec<_> = current.iter().filter_map(|p| p.ms).collect();
+        let timeouts = count - replies.len();
+        let slow = replies.iter().filter(|&&v| v >= 20.).count();
+        let metric = |pct| {
+            percentile(replies.clone(), pct)
+                .map(|v| format!("{v:.3}"))
+                .unwrap_or_default()
+        };
+        writeln!(
+            out,
+            "{name},{phase},{second},{count},{timeouts},{slow},{},{}",
+            metric(95),
+            metric(99)
+        )?;
+        probes = rest;
+    }
+    out.flush()?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn suite_flags_preserve_trial_ids() {
-        for suite in [Suite::Full, Suite::Verify] {
+        for suite in [Suite::Full, Suite::Verify, Suite::Isolate] {
             for pattern in [false, true] {
                 assert_eq!(
                     Suite::decode(suite.flags(pattern)).unwrap(),
@@ -323,8 +380,19 @@ mod tests {
                 );
             }
         }
-        assert!(Suite::decode(4).is_err());
-        assert!(Suite::Full.indices().iter().copied().eq(0..CASES.len()));
+        assert!(Suite::decode(6).is_err());
+        assert_eq!(Suite::Isolate.indices(), &[5, 8]);
+        assert_eq!(Suite::Isolate.idle(5, 300), Duration::from_secs(300));
+        assert_eq!(Suite::Isolate.idle(8, 300), IDLE);
+        assert_eq!(
+            CASES[8],
+            Profile {
+                name: "paced-dual",
+                paced: true,
+                ..CASES[5]
+            }
+        );
+        assert!(Suite::Full.indices().iter().copied().eq(0..8));
         assert_eq!(
             Suite::Verify
                 .indices()
@@ -347,9 +415,23 @@ mod tests {
                 .filter(|&&x| x)
                 .count()
         });
-        assert_eq!(changes, [0, 1, 1, 1, 1, 1, 4, 5]);
+        assert_eq!(changes, [0, 1, 1, 1, 1, 1, 4, 5, 2]);
     }
 
+    #[test]
+    fn timeline_preserves_gaps_and_timeouts() {
+        let start = Instant::now();
+        let mut out = Vec::new();
+        let probes = [(0, None), (2000, Some(20.)), (2010, Some(5.))].map(|(t, ms)| Probe {
+            sent: start + Duration::from_millis(t),
+            ms,
+        });
+        write_timeline(&mut out, "dual", "idle", start, &probes).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "dual,idle,0,1,1,0,,\ndual,idle,2,2,0,1,20.000,20.000\n"
+        );
+    }
     #[test]
     fn nearest_rank_uses_only_timed_replies() {
         let dir = tempfile::tempdir().unwrap();

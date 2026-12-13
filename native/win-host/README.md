@@ -126,3 +126,22 @@ cargo run --release --locked -p core-net --example client_cli -- tune 192.168.88
 ~~~
 
 One PIN covers baseline, paced and dual, each with 3 seconds idle plus 300 seconds of capture. Allow about 15.5 minutes. Check the printed tune-* directory for three entries in tune.json and comparison.csv. Use verify-pattern 3 for a short GPU-only smoke test. Use tune on Windows for the original eight trials.
+
+### Isolate periodic latency spikes
+
+Update both peers. Run the Windows host from an interactive session.
+
+~~~powershell
+.\scripts\build-win.ps1
+.\target\release\win-host.exe isolate
+~~~
+
+Use the same Mac client command as for verify.
+
+~~~sh
+cargo run --release --locked -p core-net --example client_cli -- tune 192.168.88.102:45321
+~~~
+
+Keep the same moving desktop visible from the beginning. After PIN pairing the host waits five minutes without capturing or sending video while the client probes the second QUIC connection. Capture starts automatically. The next five minutes use dual with burst video. After a three-second idle reference the final five minutes use dual with paced IDRs. Both video cases use the same rate and GOP policy. Ctrl+C stops the run. Use isolate-pattern 4 for a short synthetic smoke test.
+
+Share timeline.csv, comparison.csv and tune.json from the printed tune-* folder. The first idle reference is much longer than the second. Compare absolute loaded RTT and inspect the timeline before interpreting idle deltas. Each second is relative to its own case and phase. The timeline counts sent probes, timeouts, replies of at least 20 ms and nearest-rank p95/p99 of replies within 250 ms. Empty percentiles indicate no timely replies. Seconds without probes are absent. Neither endpoint stores desktop images.
