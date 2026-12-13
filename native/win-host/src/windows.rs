@@ -14,7 +14,14 @@ use std::{
 };
 
 extern "C" {
-    fn hw_open(fps: u32, mbps: u32, hevc: i32, pattern: i32, adaptive_gop: i32) -> *mut c_void;
+    fn hw_open(
+        fps: u32,
+        mbps: u32,
+        hevc: i32,
+        pattern: i32,
+        adaptive_gop: i32,
+        au_bytes: u32,
+    ) -> *mut c_void;
     fn hw_stats(ctx: *const c_void) -> HwStats;
     fn hw_error() -> *const c_char;
     fn hw_next(
@@ -34,6 +41,8 @@ enum Source {
     Desktop = 0,
     Pattern1080 = 1,
     Pattern1440 = 2,
+    #[cfg(test)]
+    Detail1440 = 3,
 }
 
 #[repr(C)]
@@ -45,6 +54,9 @@ struct HwStats {
     merged: u32,
     timeouts: u32,
 }
+
+// A rate-control hint for complete AVC access units, not a packet or buffer limit.
+const VIEWER_AU_BYTES: u32 = 192 * 1024;
 
 struct Encoder(*mut c_void);
 fn error() -> anyhow::Error {
@@ -59,8 +71,17 @@ impl Encoder {
         // The context is owned by this encoder and remains on the calling thread.
         unsafe { hw_stats(self.0) }
     }
-    fn open(fps: u32, hevc: bool, source: Source, adaptive: bool) -> Result<Self> {
-        let ctx = unsafe { hw_open(fps, 25, hevc.into(), source as i32, adaptive.into()) };
+    fn open(fps: u32, hevc: bool, source: Source, adaptive: bool, au_bytes: u32) -> Result<Self> {
+        let ctx = unsafe {
+            hw_open(
+                fps,
+                25,
+                hevc.into(),
+                source as i32,
+                adaptive.into(),
+                au_bytes,
+            )
+        };
         if ctx.is_null() {
             return Err(error());
         }
@@ -529,12 +550,12 @@ async fn capture(
     refresh: &AtomicBool,
 ) -> Result<()> {
     // Keep diagnostic suites and other requested modes on their own GOP policies.
+    let viewer_avc = channel.is_none() && session.is_some() && !hevc && fps == 60;
     let adaptive = channel
         .as_ref()
-        .map_or(session.is_some() && !hevc && fps == 60, |ch| {
-            ch.trial.profile.long_gop
-        });
-    let mut encoder = Encoder::open(fps, hevc, source, adaptive)?;
+        .map_or(viewer_avc, |ch| ch.trial.profile.long_gop);
+    let au_bytes = if viewer_avc { VIEWER_AU_BYTES } else { 0 };
+    let mut encoder = Encoder::open(fps, hevc, source, adaptive, au_bytes)?;
     let fps = encoder.stats().fps;
     let capacity = session.map_or(0, Session::video_space);
     let mut queued = 0;
@@ -568,6 +589,7 @@ async fn capture(
     let (mut reductions, mut increases) = (0u64, 0u64);
     let mut follow = IdrFollow::default();
     let mut key_sizes = Vec::new();
+    let (mut oversized_keys, mut oversized_delta) = (0u64, 0u64);
     let mut rate = 25;
     let mut changed = Instant::now();
     let meter = Meter::start();
@@ -618,6 +640,13 @@ async fn capture(
         idr = false;
         retry = false;
         keys += usize::from(flags & 1);
+        if au_bytes > 0 && data.len() > au_bytes as usize {
+            if flags & 1 != 0 {
+                oversized_keys += 1;
+            } else {
+                oversized_delta += 1;
+            }
+        }
         let id = times.len() as u32;
         times.push(us);
         bytes += data.len();
@@ -724,6 +753,9 @@ async fn capture(
         times[n - 1] as f64 / 1000.
     );
     if session.is_some() {
+        if au_bytes > 0 {
+            println!("Encoded over {au_bytes} B target | IDR {oversized_keys}/{keys} | delta {oversized_delta}/{}", n - keys);
+        }
         if paced_viewer {
             let after_key = follow.regular.dropped + follow.recovery.dropped;
             println!("Rate changes | down {reductions} | up {increases} | drops immediately after sent IDR {after_key}");
@@ -801,12 +833,8 @@ mod tests {
     #[test]
     #[ignore = "requires AMD hardware, AMF and ffprobe on PATH"]
     fn amf_bitstreams() -> Result<()> {
-        use std::{
-            io::Write,
-            process::{Command, Stdio},
-        };
         for hevc in [false, true] {
-            let mut enc = Encoder::open(60, hevc, Source::Pattern1080, false)?;
+            let mut enc = Encoder::open(60, hevc, Source::Pattern1080, false, 0)?;
             let mut stream = Vec::new();
             for i in 0..65 {
                 let request = i == 0 || i == 33;
@@ -819,34 +847,43 @@ mod tests {
                 }
                 stream.extend_from_slice(frame);
             }
-            let mut probe = Command::new("ffprobe")
-                .args([
-                    "-v",
-                    "error",
-                    "-f",
-                    if hevc { "hevc" } else { "h264" },
-                    "-show_entries",
-                    "frame=pict_type",
-                    "-of",
-                    "csv=p=0",
-                    "pipe:0",
-                ])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()?;
-            probe.stdin.take().unwrap().write_all(&stream)?;
-            let out = probe.wait_with_output()?;
-            ensure!(
-                out.status.success() && out.stderr.is_empty(),
-                "{}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let types = String::from_utf8(out.stdout)?;
-            let frames: Vec<_> = types.lines().filter(|s| !s.is_empty()).collect();
-            assert_eq!(frames.len(), 65);
-            assert!(frames.iter().all(|s| s.starts_with(['I', 'P'])));
+            verify_stream(&stream, hevc, 65)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn verify_stream(stream: &[u8], hevc: bool, expected: usize) -> Result<()> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let mut probe = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                if hevc { "hevc" } else { "h264" },
+                "-show_entries",
+                "frame=pict_type",
+                "-of",
+                "csv=p=0",
+                "pipe:0",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        probe.stdin.take().unwrap().write_all(stream)?;
+        let out = probe.wait_with_output()?;
+        ensure!(
+            out.status.success() && out.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let types = String::from_utf8(out.stdout)?;
+        let frames: Vec<_> = types.lines().filter(|s| !s.is_empty()).collect();
+        assert_eq!(frames.len(), expected);
+        assert!(frames.iter().all(|s| s.starts_with(['I', 'P'])));
         Ok(())
     }
 }
@@ -897,7 +934,7 @@ fn isolated_drops_do_not_lower_rate() {
 #[test]
 #[ignore = "requires AMD hardware and AMF"]
 fn adaptive_refresh_honors_recovery_and_extends_clean_runs() -> Result<()> {
-    let mut encoder = Encoder::open(60, false, Source::Pattern1080, true)?;
+    let mut encoder = Encoder::open(60, false, Source::Pattern1080, true, 0)?;
     let mut keys = Vec::new();
     for i in 0..630 {
         let (bytes, _) = encoder
@@ -908,5 +945,29 @@ fn adaptive_refresh_honors_recovery_and_extends_clean_runs() -> Result<()> {
         }
     }
     assert_eq!(keys, [0, 60, 180, 201, 261, 381, 621]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires AMD hardware, AMF and ffprobe on PATH"]
+fn detailed_idr() -> Result<()> {
+    // Report sizes rather than asserting a strict ceiling across driver versions.
+    for cap in [0, VIEWER_AU_BYTES] {
+        let mut encoder = Encoder::open(60, false, Source::Detail1440, true, cap)?;
+        let mut stream = Vec::new();
+        let mut sizes = Vec::new();
+        for i in 0..121 {
+            let (data, _) = encoder
+                .next(i % 30 == 0, 25)?
+                .context("missing test frame")?;
+            if i % 30 == 0 {
+                assert_eq!(flags(data, false)?, 1);
+                sizes.push(data.len());
+            }
+            stream.extend_from_slice(data);
+        }
+        println!("Requested AU bytes {cap} | IDR sizes {sizes:?}");
+        tests::verify_stream(&stream, false, 121)?;
+    }
     Ok(())
 }

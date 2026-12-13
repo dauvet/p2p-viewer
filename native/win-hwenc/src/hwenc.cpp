@@ -62,7 +62,7 @@ struct HwEncContext {
         rate = mbps;
     }
 
-    void start(uint32_t mbps) {
+    void start(uint32_t mbps, uint32_t au_bytes) {
         ComPtr<IDXGIFactory1> factory;
         DX(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         ComPtr<IDXGIAdapter1> adapter;
@@ -91,14 +91,27 @@ struct HwEncContext {
         DXGI_OUTDUPL_DESC desc{};
         if (pattern) {
             D3D11_TEXTURE2D_DESC d{};
-            d.Width = pattern == 2 ? 2560 : 1920;
-            d.Height = pattern == 2 ? 1440 : 1080;
+            d.Width = pattern >= 2 ? 2560 : 1920;
+            d.Height = pattern >= 2 ? 1440 : 1080;
             d.ArraySize = d.MipLevels = d.SampleDesc.Count = 1;
             d.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
             d.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
             DX(device->CreateTexture2D(&d, nullptr, &test));
             DX(device->CreateRenderTargetView(test.Get(), nullptr, &view));
             device->GetImmediateContext(&immediate);
+            if (pattern == 3) {
+                // Deterministic textured input for encoder tests only. Upload once.
+                auto pixels = std::make_unique<uint32_t[]>(d.Width * d.Height);
+                uint32_t seed = 42;
+                for (UINT y = 0; y < d.Height; ++y) {
+                    for (UINT x = 0; x < d.Width; ++x) {
+                        seed = seed * 1664525u + 1013904223u;
+                        const uint32_t v = 48 + ((x ^ y) & 127) + (seed >> 27);
+                        pixels[y*d.Width+x] = 0xff000000u | (v * 0x010101u);
+                    }
+                }
+                immediate->UpdateSubresource(test.Get(), 0, nullptr, pixels.get(), d.Width * 4, 0);
+            }
             desc.ModeDesc.Width = d.Width;
             desc.ModeDesc.Height = d.Height;
             desc.Rotation = DXGI_MODE_ROTATION_IDENTITY;
@@ -152,6 +165,14 @@ struct HwEncContext {
         set(hevc ? AMF_VIDEO_ENCODER_HEVC_LOWLATENCY_MODE : AMF_VIDEO_ENCODER_LOWLATENCY_MODE, true);
         set(hevc ? AMF_VIDEO_ENCODER_HEVC_QUERY_TIMEOUT : AMF_VIDEO_ENCODER_QUERY_TIMEOUT, amf_int64(10));
         bitrate(mbps);
+        // AMF expresses this rate-control hint in bits. Never truncate the bitstream.
+        if (!hevc && au_bytes) {
+            auto rc = encoder->SetProperty(AMF_VIDEO_ENCODER_MAX_AU_SIZE, amf_int64(au_bytes) * 8);
+            if (rc != AMF_OK)
+                fprintf(stderr, "AMF MaxAUSize rejected (%d), keeping driver defaults\n", int(rc));
+            else
+                printf("AMF AVC requested MaxAUSize %u bytes\n", au_bytes);
+        }
         AM(encoder->Init(AMF_SURFACE_BGRA, w, h));
         printf("%ls | %s %ux%u | AMF %s %u FPS %u Mbps\n",gpu.Description,pattern?"GPU pattern":"DXGI",w,h,hevc?"HEVC":"AVC",fps,mbps);
         fflush(stdout);
@@ -188,7 +209,7 @@ struct HwEncContext {
         ComPtr<ID3D11Texture2D> texture;
         if (pattern) {
             const float color[] = {float(index%60)/60,0.3f,0.5f,1};
-            immediate->ClearRenderTargetView(view.Get(), color);
+            if (pattern != 3) immediate->ClearRenderTargetView(view.Get(), color);
             texture = test;
         } else {
             DX(resource.As(&texture));
@@ -236,14 +257,14 @@ struct HwEncContext {
     }
 };
 
-extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern, int adaptive_gop) {
+extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern, int adaptive_gop, uint32_t au_bytes) {
     try {
         if ((fps != 60 && fps != 120) || !mbps || mbps > 100) fail("Invalid settings",0);
         auto p = std::make_unique<HwEncContext>();
         p->adaptiveGop = adaptive_gop && !hevc;
         p->fps = fps;
         p->pattern = pattern; p->hevc = hevc != 0;
-        p->start(mbps);
+        p->start(mbps, au_bytes);
         return p.release();
     } catch (Failure&) {} catch (...) { strcpy_s(message,"AMF initialization failed"); }
     return nullptr;
