@@ -18,6 +18,10 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     return texture;
 }
 
+@interface PVDecoder ()
+@property(atomic) double videoAspect;
+@end
+
 @implementation PVDecoder {
     CAMetalLayer *_layer;
     CVMetalTextureCacheRef _cache;
@@ -109,6 +113,8 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     }
     [self reset];
     _format = format;
+    CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
+    self.videoAspect = (double)size.width / size.height;
     _hevc = hevc;
     NSDictionary *spec = @{(__bridge NSString *)kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: @YES};
     NSDictionary *attrs = @{

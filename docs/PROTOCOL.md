@@ -98,3 +98,11 @@ In the RV22 response flags byte, bit 0 indicates a synthetic pattern. Bits 1 and
 ### RV22 isolation suite
 
 Flags 4 and 5 select IDs 5 (dual) then 8 (paced-dual). Both use LK12 for input. Before ID 5, the no-video interval equals the negotiated trial duration. Before ID 8 it is 3 seconds. The ready timeout includes this interval. Both video trials use the negotiated duration. ID 8 adds only the 32-datagram IDR pacing schedule to ID 5. Existing suite flags and wire IDs are unchanged.
+
+## 11. Focused desktop control (RC04)
+
+Only the control command offers RC04 on the paired primary video connection. In fixed-PIN mode a local Windows confirmation is also required. The host sends ASCII RC04 and FIN on a uni-stream after opening capture. No offer means view-only. LK12 diagnostics remain independent and never feed OS input.
+
+Client sequence numbers start at 1 and increase across both transports. All integers use network byte order. Absolute moves use a single MouseMove datagram with sequence as frame ID and two u16 coordinates from top left (0,0) to bottom right (65535,65535) inside the video. Discard moves while inactive and stale moves at or below the latest accepted sequence.
+
+Each reliable action occupies one client uni-stream in opening order, terminated by FIN. Prefix the event with the u32 sequence. Opcodes 1/2 carry a set-1 scan code (E0 prefix in high byte for extended keys). Opcodes 3/4 carry button 1/2/3 (left/right/middle) followed by absolute x and y so a lost move cannot misplace a click. Opcode 5 carries vertical wheel i32. Opcode 7 activates or renews control every 400 ms. Opcode 6 releases held input and disables control. Both have no payload. After two seconds without renewal during control the host closes the session and attempts to release held keys and buttons.

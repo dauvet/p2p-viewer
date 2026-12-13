@@ -1,6 +1,11 @@
 //! Blocking C entry points. Call on a dedicated thread, outside a Tokio runtime.
 use anyhow::{ensure, Context, Result};
+use core_net::desktop::Action;
 use core_net::{discovery::Discovery, video::Depacketizer};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::{
     ffi::{c_char, c_void, CStr, CString},
     net::SocketAddrV4,
@@ -8,6 +13,99 @@ use std::{
     time::Duration,
 };
 use tokio::runtime::Builder;
+use tokio::sync::mpsc;
+
+pub struct PvInput {
+    ready: Arc<AtomicBool>,
+    tx: mpsc::Sender<Action>,
+    rx: Mutex<Option<mpsc::Receiver<Action>>>,
+}
+
+#[no_mangle]
+pub extern "C" fn pv_input_new() -> *mut PvInput {
+    let (tx, rx) = mpsc::channel(128);
+    Box::into_raw(Box::new(PvInput {
+        ready: Arc::default(),
+        tx,
+        rx: Mutex::new(Some(rx)),
+    }))
+}
+
+/// # Safety
+/// Free once after pv_view_control and all event calls have returned.
+#[no_mangle]
+pub unsafe extern "C" fn pv_input_free(input: *mut PvInput) {
+    if !input.is_null() {
+        drop(Box::from_raw(input));
+    }
+}
+
+/// # Safety
+/// Input is a live handle from pv_input_new. Never blocks the UI thread.
+#[no_mangle]
+pub unsafe extern "C" fn pv_input_send(
+    input: *const PvInput,
+    op: u8,
+    value: i32,
+    x: u16,
+    y: u16,
+) -> bool {
+    let Some(port) = input.as_ref() else {
+        return false;
+    };
+    if !port.ready.load(Ordering::Acquire) {
+        return false;
+    }
+    let a = match op {
+        0 => Action::Move(x, y),
+        1 | 2 => Action::Event(protocol::InputEvent::Key {
+            scan_code: value as u16,
+            down: op == 1,
+        }),
+        3 | 4 => Action::Button(value as u8, op == 3, x, y),
+        5 => Action::Event(protocol::InputEvent::MouseWheel {
+            delta: value.clamp(-12000, 12000),
+        }),
+        6 => Action::Release,
+        7 => Action::Heartbeat,
+        _ => return false,
+    };
+    match port.tx.try_send(a) {
+        Ok(()) => true,
+        Err(mpsc::error::TrySendError::Full(Action::Move(..))) => true,
+        Err(_) => {
+            port.ready.store(false, Ordering::Release);
+            false
+        }
+    }
+}
+
+impl PvInput {
+    fn start(&self, s: Arc<core_net::Session>) -> Result<()> {
+        let mut rx = self
+            .rx
+            .lock()
+            .unwrap()
+            .take()
+            .context("input already used")?;
+        let ready = self.ready.clone();
+        tokio::spawn(async move {
+            if s.wait_for_control().await.is_err() {
+                return;
+            }
+            ready.store(true, Ordering::Release);
+            for seq in 1..u32::MAX {
+                let Some(a) = rx.recv().await else { break };
+                if !ready.load(Ordering::Acquire) || s.desktop_send(seq, a).await.is_err() {
+                    break;
+                }
+            }
+            ready.store(false, Ordering::Release);
+            s.close();
+        });
+        Ok(())
+    }
+}
 
 #[repr(C)]
 pub struct PvCallbacks {
@@ -110,6 +208,18 @@ pub unsafe extern "C" fn pv_frame_free(data: *const u8, len: usize) {
 /// pointers are borrowed for that call. Free any returned error with pv_error_free.
 #[no_mangle]
 pub unsafe extern "C" fn pv_view(address: *const c_char, cb: PvCallbacks) -> *mut c_char {
+    pv_view_control(address, cb, ptr::null())
+}
+
+/// # Safety
+/// Same requirements as pv_view. The optional single-session input handle
+/// must stay alive until return.
+#[no_mangle]
+pub unsafe extern "C" fn pv_view_control(
+    address: *const c_char,
+    cb: PvCallbacks,
+    input: *const PvInput,
+) -> *mut c_char {
     run(|| {
         ensure!(!address.is_null(), "missing address");
         let addr: SocketAddrV4 = CStr::from_ptr(address).to_str()?.parse()?;
@@ -142,6 +252,10 @@ pub unsafe extern "C" fn pv_view(address: *const c_char, cb: PvCallbacks) -> *mu
                 result = connect => result?,
                 _ = &mut cancel => return Ok(()),
             };
+            let session = Arc::new(session);
+            if let Some(port) = input.as_ref() {
+                port.start(session.clone())?;
+            }
             (cb.paired)(ctx);
             let mut state = Depacketizer::default();
             let mut next = None;
@@ -189,6 +303,20 @@ mod tests {
         assert_eq!(&*data, &[0, 0, 0, 5, 0x67, 0, 0, 3, 1, 0, 0, 0, 1, 0x68]);
         let len = data.len();
         unsafe { pv_frame_free(Box::into_raw(data).cast(), len) };
+    }
+    #[test]
+    fn input_requires_offer_and_fails_closed_under_backpressure() {
+        unsafe {
+            let port = pv_input_new();
+            assert!(!pv_input_send(port, 7, 0, 0, 0));
+            (*port).ready.store(true, Ordering::Release);
+            for _ in 0..129 {
+                assert!(pv_input_send(port, 0, 0, 1, 1));
+            }
+            assert!(!pv_input_send(port, 2, 29, 0, 0));
+            assert!(!pv_input_send(port, 7, 0, 0, 0));
+            pv_input_free(port);
+        }
     }
     #[test]
     fn malformed_samples() {

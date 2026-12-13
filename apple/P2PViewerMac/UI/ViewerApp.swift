@@ -25,6 +25,8 @@ private struct ViewerScreen: View {
     @State private var scanning = false
     @State private var viewer: PVViewer?
     @State private var playing = false
+    @State private var controlling = false
+    @State private var controlUnavailable = false
     @State private var fingerprint = ""
     @State private var verified = false
     @State private var pin = ""
@@ -46,7 +48,13 @@ private struct ViewerScreen: View {
             if let viewer {
                 Surface(viewer: viewer).id(ObjectIdentifier(viewer))
             }
-            if playing {
+            if playing && controlling {
+                VStack {
+                    Text("Controlling Windows  ·  Esc to release")
+                        .padding(8).background(.black.opacity(0.8), in: Capsule())
+                    Spacer()
+                }.padding().allowsHitTesting(false)
+            } else if playing {
                 VStack {
                     HStack {
                         if hud {
@@ -55,6 +63,13 @@ private struct ViewerScreen: View {
                                 .padding(10).background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
                         }
                         Spacer()
+                        Button {
+                            guard let viewer else { return }
+                            controlling = viewer.beginControl { controlling = false }
+                            controlUnavailable = !controlling
+                        } label: {
+                            Image(systemName: "keyboard")
+                        }.disabled(trial != nil).help("Control Windows · Esc to release")
                         Button(trial == nil ? "Compare" : "Stop test") {
                             if trial != nil { trial?.cancel() } else { compare() }
                         }.keyboardShortcut("b")
@@ -72,6 +87,10 @@ private struct ViewerScreen: View {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                         }.help("Full screen")
                         Button("Disconnect") { disconnect() }.keyboardShortcut("d")
+                    }
+                    if controlUnavailable {
+                        Text("Control unavailable. Use win-host control, wait for video and release modifier keys.")
+                            .padding(8).background(.black.opacity(0.85))
                     }
                     if !report.isEmpty {
                         Text(report).font(.system(.caption, design: .monospaced))
@@ -271,6 +290,8 @@ private struct ViewerScreen: View {
         trial = nil
         if playing, let viewer { summary = viewer.sessionSummary }
         viewer?.stop()
+        controlling = false
+        controlUnavailable = false
         viewer = nil
         playing = false
         fingerprint = ""

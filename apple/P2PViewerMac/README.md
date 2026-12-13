@@ -17,4 +17,12 @@ After disconnect or stream end, the connection screen shows a selectable summary
 
 For glass-to-glass testing, record both displays together with a high-speed camera, using the [offline optical target and analyzer](../../scripts/latency/README.md) on Windows. Compare the same transitions at the same screen height across many frames. Record camera rate, display refresh rates, codec, resolution, median and p95. A 60 Hz source cannot verify 120 distinct desktop frames per second. A synthetic stream cannot establish glass-to-glass latency.
 
-The native bridge runs QUIC and synchronous low-delay hardware decoding off the UI thread. CoreMedia releases each Rust-owned compressed buffer through the custom block source. Metal samples NV12 planes directly from the decoder surface. Input injection, audio and clipboard are outside this phase.
+The native bridge runs QUIC and synchronous low-delay hardware decoding off the UI thread. CoreMedia releases each Rust-owned compressed buffer through the custom block source. Metal samples NV12 planes directly from the decoder surface. The default serve command remains view-only.
+
+## Desktop control
+
+On a trusted LAN, start `.\target\release\win-host.exe control 60 h264 600` as the normal Windows user. Only this mode grants the paired viewer keyboard and pointer access. Use a random PIN for normal sessions. With P2P_VIEWER_TEST_PEER set, verify the displayed client address and type `allow` in the host console after pairing to authorize that single test session. Do not run the host elevated.
+
+Once video is visible, release all modifiers and click the keyboard icon. The viewer hides its controls and displays a banner. Escape or switching away returns control to the Mac. Click the icon to re-enable it. Command maps to Ctrl, Control to the Windows key and Option to Alt. Keyboard positions follow the Windows layout. System-reserved shortcuts, IME text, relative mouse lock, elevated apps and the secure desktop are outside this milestone. Pointer coordinates refer to the shared output. Keyboard events go to the foreground Windows application, which may be on a different monitor.
+
+For a hardware check, use a blank Notepad document. Type, select with Command-A, drag across text, scroll and click near each edge. Switch away while holding Shift and check that typing locally on Windows is normal. Repeat during a network interruption. A missing heartbeat closes the interactive session after two seconds. The host attempts to release held buttons and keys on exit. Windows can reject injection across privilege levels.

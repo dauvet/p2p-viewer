@@ -10,6 +10,7 @@ const char* hw_error(void);
 HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int pattern, int adaptive_gop, uint32_t au_bytes);
 typedef struct HwStats {
     uint32_t width, height, fps, pointer_only, merged, timeouts;
+    int32_t left, top, right, bottom;
 } HwStats;
 HwStats hw_stats(const HwEncContext*);
 // 2 means pointer only (lease released), 1 encoded, 0 timeout, -1 error. Compressed bytes valid until next call.

@@ -336,8 +336,13 @@ The measurements start at the Mac compressed-frame callback. They exclude host a
 - **DoD:** macOS displays live Windows screen at 60/120fps with < 12ms glass-to-glass latency.
 
 ### Phase 4: Full Control Input & Windows Service
+
+Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner decision. They remain unverified.
+
+- [x] Phase 4.1 implementation: opt-in control in the focused Mac window, physical key mapping, absolute pointer, drag, three buttons and vertical wheel. Paired Windows control uses the active user desktop and tracks held input. See [usage](../apple/P2PViewerMac/README.md#desktop-control).
+- [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
 - [ ] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
-- [ ] Windows: Implement `SendInput` (ScanCodes + Absolute/Relative mouse).
+- [ ] Windows: Add relative motion to the scan code and absolute mouse implementation.
 - [ ] Windows: Split into `HostService` (`SYSTEM`) + `HostAgent` (`OpenInputDesktop` / `SetThreadDesktop`) to control UAC & Lock Screen.
 - **DoD:** Seamless control across desktop, Task Manager, UAC prompts, and Lock Screen.
 

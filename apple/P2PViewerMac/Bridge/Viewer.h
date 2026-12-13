@@ -17,6 +17,7 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly) NSString *sessionSummary;
 - (void)beginTrial;
 - (NSString *)finishTrial;
+- (BOOL)beginControl:(void (^)(void))finished NS_SWIFT_NAME(beginControl(_:));
 - (void)stop;
 @end
 

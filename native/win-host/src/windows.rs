@@ -1,3 +1,4 @@
+mod input;
 use anyhow::{bail, ensure, Context, Result};
 use core_net::live::{
     tune::{Suite, Trial, CASES},
@@ -40,12 +41,14 @@ extern "C" {
 #[repr(i32)]
 enum Source {
     Desktop = 0,
+    Control = -1,
     Pattern1080 = 1,
     Pattern1440 = 2,
     #[cfg(test)]
     Detail1440 = 3,
 }
 
+#[derive(Default)]
 #[repr(C)]
 struct HwStats {
     width: u32,
@@ -54,6 +57,10 @@ struct HwStats {
     pointer_only: u32,
     merged: u32,
     timeouts: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 // A rate-control hint for complete AVC access units, not a packet or buffer limit.
@@ -172,7 +179,7 @@ impl Encoder {
                 fps,
                 25,
                 hevc.into(),
-                source as i32,
+                (source as i32).max(0),
                 adaptive.into(),
                 au_bytes,
             )
@@ -248,6 +255,7 @@ pub async fn run() -> Result<()> {
         mode.as_str(),
         "bench"
             | "serve"
+            | "control"
             | "pattern"
             | "pattern1440"
             | "test-stream"
@@ -264,7 +272,7 @@ pub async fn run() -> Result<()> {
         println!("win-host verify|verify-pattern [seconds_per_case=300] [port=45321]");
         println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
         println!("win-host live|live-pattern [seconds_per_codec=300] [port=45321]");
-        println!("win-host bench|serve|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
+        println!("win-host bench|serve|control|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
         return Ok(());
     }
     let isolate = matches!(mode.as_str(), "isolate" | "isolate-pattern");
@@ -311,6 +319,17 @@ pub async fn run() -> Result<()> {
         "pattern" | "test-stream" => Source::Pattern1080,
         "pattern1440" | "live-pattern" | "tune-pattern" | "verify-pattern" | "isolate-pattern" => {
             Source::Pattern1440
+        }
+        "control" => {
+            use windows_sys::Win32::UI::HiDpi::*;
+            ensure!(
+                unsafe {
+                    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+                } != 0,
+                "Cannot enable per-monitor coordinates"
+            );
+            println!("CONTROL enabled for the paired peer on this desktop. Ctrl+C stops sharing.");
+            Source::Control
         }
         _ => Source::Desktop,
     };
@@ -377,6 +396,15 @@ pub async fn run() -> Result<()> {
         })
         .await?
     });
+    if mode == "control" && test_peer.is_some() {
+        println!("TEST PIN. Type allow on Windows to grant {addr} control of this desktop.");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        ensure!(
+            answer.trim() == "allow" && !session.disconnected(),
+            "control denied"
+        );
+    }
     println!("Sharing {label} with {addr}. Ctrl+C to stop.");
     let result = async {
         let mut channel = if tune {
@@ -660,7 +688,7 @@ fn compare_recheck_timing() {
 }
 
 async fn capture(
-    session: Option<&Session>,
+    session: Option<&Arc<Session>>,
     fps: u32,
     hevc: bool,
     secs: u64,
@@ -676,14 +704,20 @@ async fn capture(
     let au_bytes = if viewer_avc { VIEWER_AU_BYTES } else { 0 };
     let mut encoder = Encoder::open(fps, hevc, source, adaptive, au_bytes)?;
     let fps = encoder.stats().fps;
-    let capacity = session.map_or(0, Session::video_space);
+    if matches!(source, Source::Control) {
+        input::start(
+            session.context("missing paired session")?.clone(),
+            encoder.stats(),
+        );
+    }
+    let capacity = session.map_or(0, |s| s.video_space());
     let mut queued = 0;
     if let Some(ch) = channel.as_mut() {
         ch.start(hevc).await?;
     }
     let mut default_trial = Trial::default();
     let paced_viewer = channel.is_none() && session.is_some() && !hevc && fps == 60;
-    encoder.retry_pointer = paced_viewer && matches!(source, Source::Desktop);
+    encoder.retry_pointer = paced_viewer && matches!(source, Source::Desktop | Source::Control);
     let mut drain = DrainStats::default();
     let mut late_before_read = 0u64;
     let mut max_read = Duration::ZERO;

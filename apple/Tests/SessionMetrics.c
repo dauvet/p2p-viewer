@@ -1,7 +1,11 @@
 #include "../P2PViewerMac/Renderer/SessionMetrics.h"
+#include "../P2PViewerMac/Bridge/ScanCodes.h"
 #include <assert.h>
 
 int main(void) {
+    assert(pv_scan(0) == 0x1e && pv_scan(55) == 0x1d);
+    assert(pv_scan(123) == 0xe04b && pv_scan(117) == 0xe053);
+    assert(!pv_scan(53) && !pv_scan(65535));
     PVSessionMetrics s = {0};
     pv_record(&s, 1, 0);
     pv_record(&s, 1, NAN);

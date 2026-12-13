@@ -29,6 +29,7 @@ struct HwEncContext {
     AMFContextPtr context;
     AMFComponentPtr encoder;
     AMFBufferPtr output;
+    RECT desktop{};
     bool hevc;
     int pattern;
     uint64_t acquired{}, timeouts{}, merged{}, pointerOnly{};
@@ -80,7 +81,7 @@ struct HwEncContext {
                 DX(hr);
                 DXGI_OUTPUT_DESC desc{};
                 DX(display->GetDesc(&desc));
-                if (desc.AttachedToDesktop) break;
+                if (desc.AttachedToDesktop) { desktop = desc.DesktopCoordinates; break; }
                 display.Reset();
             }
         }
@@ -287,5 +288,6 @@ extern "C" void hw_close(HwEncContext* p) { delete p; }
 
 extern "C" HwStats hw_stats(const HwEncContext* p) {
     return {p->width, p->height, p->fps, uint32_t(p->pointerOnly),
-            uint32_t(p->merged), uint32_t(p->timeouts)};
+            uint32_t(p->merged), uint32_t(p->timeouts), p->desktop.left, p->desktop.top,
+            p->desktop.right, p->desktop.bottom};
 }

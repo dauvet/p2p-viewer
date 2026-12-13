@@ -83,6 +83,64 @@ async fn run(simulated: bool) -> Result<()> {
             )));
             continue;
         }
+        if attempt == 1 {
+            use core_net::desktop::Action::*;
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let sender = async {
+                client.wait_for_control().await?;
+                client.desktop_send(1, Heartbeat).await?;
+                client.desktop_send(2, Button(1, true, 30, 40)).await?;
+                assert_eq!(rx.recv().await, Some(Button(1, true, 30, 40)));
+                client.desktop_send(4, Move(90, 60)).await?;
+                assert_eq!(rx.recv().await, Some(Move(90, 60)));
+                client.desktop_send(3, Move(1, 1)).await?;
+                client
+                    .desktop_send(
+                        5,
+                        Event(InputEvent::Key {
+                            scan_code: 0xe04b,
+                            down: true,
+                        }),
+                    )
+                    .await?;
+                client.desktop_send(6, Release).await?;
+                assert_eq!(
+                    rx.recv().await,
+                    Some(Event(InputEvent::Key {
+                        scan_code: 0xe04b,
+                        down: true
+                    }))
+                );
+                assert_eq!(rx.recv().await, Some(Release));
+                client.desktop_send(7, Heartbeat).await?;
+                client
+                    .desktop_send(
+                        8,
+                        Event(InputEvent::Key {
+                            scan_code: 42,
+                            down: true,
+                        }),
+                    )
+                    .await?;
+                assert_eq!(
+                    rx.recv().await,
+                    Some(Event(InputEvent::Key {
+                        scan_code: 42,
+                        down: true
+                    }))
+                );
+                Ok::<(), anyhow::Error>(())
+            };
+            let (sent, received) = tokio::join!(
+                sender,
+                host.desktop_host(|event| {
+                    tx.send(event)?;
+                    Ok(())
+                })
+            );
+            sent?;
+            assert_eq!(received.unwrap_err().to_string(), "control lease expired");
+        }
         let key = InputEvent::Key {
             scan_code: 42,
             down: false,
