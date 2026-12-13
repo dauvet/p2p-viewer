@@ -10,6 +10,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: bash scripts/run-mac.sh --build-only
+      - run: xcrun -sdk macosx metal -c apple/P2PViewerMac/Renderer/Video.metal -o target/Video.air
       - run: cargo test --locked -p core-ffi

@@ -152,8 +152,9 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     [enc setRenderPipelineState:_pipeline];
     [enc setFragmentTexture:CVMetalTextureGetTexture(y) atIndex:0];
     [enc setFragmentTexture:CVMetalTextureGetTexture(uv) atIndex:1];
-    CFTypeRef matrix = CVBufferGetAttachment(image, kCVImageBufferYCbCrMatrixKey, NULL);
+    CFTypeRef matrix = CVBufferCopyAttachment(image, kCVImageBufferYCbCrMatrixKey, NULL);
     uint32_t sd = matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4);
+    if (matrix) CFRelease(matrix);
     [enc setFragmentBytes:&sd length:sizeof(sd) atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
@@ -185,7 +186,11 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
         if (++_errors >= 3 && !_failure) _failure = @"Missing or invalid codec parameter sets";
         return NO;
     }
-    CMBlockBufferCustomBlockSource source = { kCMBlockBufferCustomBlockSourceVersion, NULL, freeSample, NULL };
+    // CoreMedia packs this struct to 4 bytes. Populate the function pointer
+    // on the stack to avoid an unaligned arm64 relocation in constant data.
+    CMBlockBufferCustomBlockSource source = {0};
+    source.version = kCMBlockBufferCustomBlockSourceVersion;
+    source.FreeBlock = freeSample;
     CMBlockBufferRef block = NULL;
     OSStatus status = CMBlockBufferCreateWithMemoryBlock(NULL, (void *)data, length, NULL, &source,
                                                         0, length, 0, &block);

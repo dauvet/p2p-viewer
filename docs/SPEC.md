@@ -293,7 +293,7 @@ Lag-63 Pearson correlations of per-second counts of RTT >=20 ms were -0.020 (lon
 - [x] Close Phase 2.2 for this tested desktop and network. No claim of 120 Hz desktop validation, sustained 25 Mbps, decoded picture quality or glass-to-glass latency.
 
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
-- [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.
+- [x] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.
 - [x] Create SwiftUI Xcode project bridging `core-ffi`.
 - [x] Implement `VTDecompressionSession` (RealTime) -> `CVPixelBuffer` -> `CVMetalTextureCache` -> `CAMetalLayer` (YCbCr to RGB Metal shader).
 - [x] Windows FFI loopback with real AMF H.264 and HEVC, PIN pairing and forced decoder refresh.
