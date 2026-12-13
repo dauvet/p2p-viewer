@@ -209,7 +209,7 @@ Use AVC as the next comparison baseline. Repeat with the same motion loop and te
 - [x] Windows 1440p AMF pattern smoke test, 5 seconds per trial on loopback. All eight trials delivered 300/300 frames each, with zero loaded probe timeouts. Loaded p95 ranged from 0.549 to 0.679 ms. Adaptive GOP trials received four IDRs versus six in the baseline, including the explicit refresh probe.
 - [x] Compare all eight profiles for 30 seconds each on Windows to Mac Wi-Fi.
 - [x] Run 300 seconds each of baseline, paced and dual on the 1440p60 desktop over Wi-Fi.
-- [ ] Verify p95 below 10 ms, supplemental p99 below 20 ms and no timeouts alongside the existing Phase 2.1 video and CPU targets. Validate over 300 seconds per trial before selecting defaults. Low-complexity GPU patterns and loopback do not establish Wi-Fi performance.
+- [x] Verify p95 below 10 ms, supplemental p99 below 20 ms and no timeouts alongside the existing Phase 2.1 video and CPU targets. Validate over 300 seconds per trial before selecting defaults. Low-complexity GPU patterns and loopback do not establish Wi-Fi performance.
 
 #### RV22 desktop screening, 2026-12-12
 
@@ -267,7 +267,30 @@ Near means the probe was sent within 20 ms either side of a complete IDR arrival
 Count timely replies with RTT at least 20 ms per one-second send bin. In dual, five 3-second intervals starting at 22, 85, 148, 211 and 274 seconds contained 248 of 402 such probes (61.7% in 5% of the run). Outside these intervals p95/p99 were still 10.691/20.960 ms. The same lag appears with pacing (starts near 9, 72, 135, 199 and 262 seconds). Pearson correlation between bin counts 63 seconds apart after excluding near-IDR probes was 0.550, 0.735 and 0.809 respectively. Windows were selected after inspecting this run. This does not identify a source of periodic stalls.
 
 - [x] Add isolate mode and per-second timeline output without changing production defaults.
-- [ ] Check for recurrence with 300 s of input-only traffic on the bound secondary connection. Compare dual versus paced-dual with no other tuning changes. Preserve all probes for acceptance.
+- [x] Check for recurrence with 300 s of input-only traffic on the bound secondary connection. Compare dual versus paced-dual with no other tuning changes. Preserve all probes for acceptance.
+
+#### RV22 isolation result, 2026-12-13
+
+Both 300-second H.264 2560x1440 Wi-Fi trials passed the Phase 2.2 thresholds. All 903 one-second bins reconcile with the summary counts. The initial 300-second input-only reference had 14,999 probes, zero timeouts, RTT p95/p99 7.481/13.833 ms and 73 replies at or above 20 ms. The second idle window was only 3 seconds.
+
+| Metric | Dual | Paced dual |
+| --- | ---: | ---: |
+| Input RTT p95 / p99 ms | 9.265 / 19.352 | 8.008 / 15.513 |
+| Replies at least 20 ms / probes | 142 / 15,000 | 88 / 15,000 |
+| Timeouts / pending recovery | 0 / none | 0 / none |
+| Complete / encoded frames | 17,970 / 17,984 | 17,967 / 17,983 |
+| Complete % | 99.922 | 99.911 |
+| Encoded / received FPS | 59.94 / 59.90 | 59.94 / 59.89 |
+| Encode p95 ms / normalized CPU % | 4.589 / 0.520 | 4.530 / 0.519 |
+| Arrival jitter p95 ms | 8.953 | 7.276 |
+| Missing / queued datagrams | 0 / 233,939 | 0 / 173,331 |
+| Sender drops | 14 | 16 |
+| Received Mbps | 6.925 | 5.068 |
+
+Lag-63 Pearson correlations of per-second counts of RTT >=20 ms were -0.020 (long idle), -0.061 (dual) and -0.064 (paced dual). The previous periodic pattern did not recur. Its cause remains unknown. Different payload rates and sequential runs limit causal claims. The earlier dual run failed, so the current pass does not guarantee performance on every Wi-Fi session.
+
+- [x] Select paced-dual for H.264 60 FPS with paired input. Use paced video alone for video-only peers. Keep benchmark controls unchanged.
+- [x] Close Phase 2.2 for this tested desktop and network. No claim of 120 Hz desktop validation, sustained 25 Mbps, decoded picture quality or glass-to-glass latency.
 
 ### Phase 3: macOS Native Client & Metal Renderer (`crates/core-ffi`, `apple/P2PViewerMac`)
 - [ ] Build `core-ffi` static lib (`.a`) and C header (`.h`) via `cbindgen`.

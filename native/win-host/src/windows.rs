@@ -227,9 +227,14 @@ pub async fn run() -> Result<()> {
         let refresh = Arc::new(AtomicBool::new(true));
         let request = refresh.clone();
         let s = session.clone();
+        let endpoint = ep.clone();
         tokio::spawn(async move {
-            while let Ok(protocol::ControlMessage::RequestIDR) = s.recv_control().await {
-                request.store(true, Ordering::Relaxed);
+            if !live {
+                let _ = core_net::live::stream_control(&s, &endpoint, &request).await;
+            } else {
+                while let Ok(protocol::ControlMessage::RequestIDR) = s.recv_control().await {
+                    request.store(true, Ordering::Relaxed);
+                }
             }
             s.close();
         });
@@ -302,7 +307,11 @@ async fn capture(
     if let Some(ch) = channel.as_mut() {
         ch.start(hevc).await?;
     }
-    let default_trial = Trial::default();
+    let mut default_trial = Trial::default();
+    if channel.is_none() && session.is_some() && !hevc && fps == 60 {
+        default_trial.profile = core_net::live::tune::STREAM_PROFILE;
+        println!("H.264 60 FPS | paced IDR | paired input link on demand");
+    }
     let trial = channel.as_ref().map_or(&default_trial, |ch| &ch.trial);
     let base = if hevc { 1 << 31 } else { trial.base };
     let mut pressure = Pressure::default();

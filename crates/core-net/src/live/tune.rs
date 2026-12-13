@@ -24,6 +24,13 @@ pub const BASE: Profile = Profile {
     stable_rate: false,
     dual: false,
 };
+/// Selected for paired H.264 at 60 FPS. RV21 and RV22 retain their own policies.
+pub const STREAM_PROFILE: Profile = Profile {
+    name: "paced-dual",
+    paced: true,
+    dual: true,
+    ..BASE
+};
 const COMBINED: Profile = Profile {
     name: "combined",
     paced: true,
@@ -65,12 +72,7 @@ pub const CASES: [Profile; 9] = [
         dual: true,
         ..COMBINED
     },
-    Profile {
-        name: "paced-dual",
-        paced: true,
-        dual: true,
-        ..BASE
-    },
+    STREAM_PROFILE,
 ];
 
 // Give an echo a short head start over the next group of video datagrams.

@@ -435,3 +435,110 @@ fn write_input(dir: &Path, codec: &str, start: Instant, probes: &[Probe]) -> Res
         p99_ms: percentile(samples, 99),
     })
 }
+
+/// Host control loop for a paired video-only or video-plus-input session.
+/// Video-only peers can request an IDR without ever opening the secondary link.
+pub async fn stream_control(
+    s: &Session,
+    ep: &quinn::Endpoint,
+    refresh: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    use crate::stress::optimize::link;
+    use std::sync::atomic::Ordering;
+    let side = loop {
+        let (tx, mut rx) = s.conn.accept_bi().await?;
+        let data = timeout(SETUP, rx.read_to_end(4)).await??;
+        if data == link::LINK {
+            let conn = timeout(SETUP, link::accept_direct(s, ep, tx)).await??;
+            break Session {
+                conn,
+                limit: s.limit(),
+            };
+        }
+        ensure!(
+            matches!(ControlMessage::decode(&data)?, ControlMessage::RequestIDR),
+            "unexpected video control"
+        );
+        refresh.store(true, Ordering::Relaxed);
+    };
+    let echoes = async {
+        loop {
+            let probe = side.recv_input().await?;
+            ensure!(
+                matches!(probe, InputEvent::MouseWheel { .. }),
+                "expected wheel probe"
+            );
+            side.send_input(&probe).await?;
+        }
+    };
+    let control = async {
+        loop {
+            ensure!(
+                matches!(s.recv_control().await?, ControlMessage::RequestIDR),
+                "expected refresh"
+            );
+            refresh.store(true, Ordering::Relaxed);
+        }
+    };
+    tokio::select! {
+        result=echoes=>result,
+        result=control=>result,
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use crate::stress::optimize::Link;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires UDP loopback"]
+    async fn refresh_before_and_after_binding_input() -> Result<()> {
+        timeout(Duration::from_secs(10), async {
+            let dir = tempfile::tempdir()?;
+            let (ep, hash) = crate::host(dir.path(), 0)?;
+            let addr = ([127, 0, 0, 1], ep.local_addr()?.port()).into();
+            let (tx, rx) = std::sync::mpsc::channel();
+            let listener = ep.clone();
+            let accept = tokio::spawn(async move {
+                let c = listener.accept().await.unwrap().await?;
+                crate::accept(c, |pin| tx.send(pin).unwrap()).await
+            });
+            let (client_ep, primary) = crate::connect(addr, dir.path(), |fp, _| {
+                assert_eq!(fp, hash);
+                Ok(rx.recv_timeout(Duration::from_secs(2))?)
+            })
+            .await?;
+            let host = accept.await??;
+            let refresh = AtomicBool::new(false);
+            let check_refresh = || async {
+                let (mut tx, _) = primary.conn.open_bi().await?;
+                tx.write_all(&ControlMessage::RequestIDR.encode()?).await?;
+                tx.finish()?;
+                while !refresh.swap(false, Ordering::Relaxed) {
+                    tokio::task::yield_now().await;
+                }
+                Ok::<_, anyhow::Error>(())
+            };
+            let peer = async {
+                check_refresh().await?;
+                let link = Link::open(&primary, &client_ep).await?;
+                let side = Session {
+                    conn: link.side.clone(),
+                    limit: primary.limit(),
+                };
+                let probe = InputEvent::MouseWheel { delta: 42 };
+                side.send_input(&probe).await?;
+                assert!(side.recv_input().await? == probe);
+                check_refresh().await?;
+                Ok::<_, anyhow::Error>(())
+            };
+            tokio::select! {
+                result=peer=>result,
+                result=stream_control(&host,&ep,&refresh)=>result,
+            }
+        })
+        .await?
+    }
+}
