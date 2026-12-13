@@ -148,10 +148,10 @@ private struct ViewerScreen: View {
             HStack { ProgressView().controlSize(.small); Text("Connecting to \(endpoint)…") }
         } else {
             Text("Pair with \(endpoint)").font(.headline)
-            Text("Check the SHA-256 fingerprint on Windows before entering the one-time PIN.")
+            Text("Check the SHA-256 fingerprint on Windows before entering the host PIN.")
             Text(fingerprint).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
             Toggle("The fingerprints match", isOn: $verified)
-            SecureField("6-digit PIN · expires in 60 seconds", text: $pin)
+            SecureField("6-digit PIN or test PIN 1 · 60 seconds", text: $pin)
                 .focused($pinFocused).onSubmit { submit() }
                 .textFieldStyle(.roundedBorder).controlSize(.large)
         }
@@ -165,7 +165,7 @@ private struct ViewerScreen: View {
     }
 
     private var validPIN: Bool {
-        verified && pin.utf8.count == 6 && pin.utf8.allSatisfy { (48...57).contains($0) }
+        verified && (pin == "1" || (pin.utf8.count == 6 && pin.utf8.allSatisfy { (48...57).contains($0) }))
     }
 
     private func scan() {
@@ -213,7 +213,7 @@ private struct ViewerScreen: View {
 
     private func submit() {
         guard validPIN else { return }
-        viewer?.submit(pin)
+        viewer?.submit(pin == "1" ? "000001" : pin)
         pin = ""
         fingerprint = ""
         verified = false

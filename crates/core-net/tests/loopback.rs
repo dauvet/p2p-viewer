@@ -23,7 +23,14 @@ async fn run(simulated: bool) -> Result<()> {
         let ep = server.clone();
         let task = tokio::spawn(async move {
             let c = ep.accept().await.unwrap().await?;
-            accept(c, |pin| tx.send(pin).unwrap()).await
+            if attempt == 3 {
+                core_net::accept_test_peer(c, std::net::Ipv4Addr::LOCALHOST, |pin| {
+                    tx.send(pin).unwrap()
+                })
+                .await
+            } else {
+                accept(c, |pin| tx.send(pin).unwrap()).await
+            }
         });
         let result = connect_on(
             support::client(&server, simulated)?,
@@ -33,6 +40,9 @@ async fn run(simulated: bool) -> Result<()> {
                 assert_eq!(fp, hash);
                 assert_eq!(first, attempt < 2);
                 let mut pin = rx.recv_timeout(Duration::from_secs(2))?;
+                if attempt == 3 {
+                    assert_eq!(pin, *b"000001");
+                }
                 if attempt == 0 {
                     pin[0] = if pin[0] == b'0' { b'1' } else { b'0' }
                 }

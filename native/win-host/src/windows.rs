@@ -177,6 +177,16 @@ pub async fn run() -> Result<()> {
     if matches!(mode.as_str(), "bench" | "pattern" | "pattern1440") {
         return capture(None, fps, hevc, secs, source, None, &AtomicBool::new(true)).await;
     }
+    let test_peer = std::env::var_os("P2P_VIEWER_TEST_PEER")
+        .map(|value| value.to_string_lossy().parse::<std::net::Ipv4Addr>())
+        .transpose()
+        .context("P2P_VIEWER_TEST_PEER must be one private IPv4 address")?;
+    if let Some(peer) = test_peer {
+        ensure!(
+            peer.is_private() || peer.is_loopback(),
+            "test peer must be private IPv4 or loopback"
+        );
+    }
     let (ep, hash) = core_net::host(&core_net::state_dir()?, port)?;
     let port = ep.local_addr()?.port();
     let label = if matches!(
@@ -204,17 +214,29 @@ pub async fn run() -> Result<()> {
         })
         .map_err(|e| eprintln!("mDNS: {e}, use IP"))
         .ok();
-    let c = ep.accept().await.context("endpoint closed")?.await?;
+    if let Some(peer) = test_peer {
+        eprintln!("TEST ONLY | fixed PIN 1 | only {peer} allowed | clear P2P_VIEWER_TEST_PEER for random PIN");
+    }
+    let c = loop {
+        let incoming = ep.accept().await.context("endpoint closed")?;
+        if test_peer.is_some_and(|ip| incoming.remote_address().ip() != ip) {
+            incoming.refuse();
+            continue;
+        }
+        break incoming.await?;
+    };
     let addr = c.remote_address();
-    let session = Arc::new(
+    let session = Arc::new(if let Some(peer) = test_peer {
+        core_net::accept_test_peer(c, peer, |_| println!("{addr} | TEST PIN 1 (60s)")).await?
+    } else {
         core_net::accept(c, |pin| {
             println!(
                 "{addr} | PIN {} (one use, 60s)",
                 String::from_utf8_lossy(&pin)
             )
         })
-        .await?,
-    );
+        .await?
+    });
     println!("Sharing {label} with {addr}. Ctrl+C to stop.");
     let result = async {
         let mut channel = if tune {
@@ -476,7 +498,9 @@ async fn capture(
     let mut max_read = Duration::ZERO;
     if paced_viewer {
         default_trial.profile = core_net::live::tune::STREAM_PROFILE;
-        println!("H.264 60 FPS | paced IDR | paired input link on demand");
+        // Keep the RV22 reference profiles unchanged.
+        default_trial.profile.stable_rate = true;
+        println!("H.264 60 FPS | paced IDR | stable rate | paired input link on demand");
     }
     let trial = channel.as_ref().map_or(&default_trial, |ch| &ch.trial);
     let base = if hevc { 1 << 31 } else { trial.base };
@@ -486,6 +510,8 @@ async fn capture(
     let (mut backlog_drops, mut timeouts, mut partial, mut key_drops) = (0u64, 0u64, 0u64, 0u64);
     let (mut retry_keys, mut requested_keys) = (0u64, 0u64);
     let mut peak_backlog = 0;
+    let (mut reductions, mut increases, mut after_key) = (0u64, 0u64, 0u64);
+    let mut last_sent_key = false;
     let mut rate = 25;
     let mut changed = Instant::now();
     let meter = Meter::start();
@@ -588,13 +614,18 @@ async fn capture(
                 }
             };
             if !sent {
+                after_key += u64::from(last_sent_key);
                 drops += 1;
                 key_drops += u64::from(flags & 1);
                 idr = true;
                 retry = true;
             }
+            last_sent_key = sent && flags & 1 != 0;
             if trial.profile.stable_rate {
-                rate = pressure.update(rate, !sent, start.elapsed());
+                let next = pressure.update(rate, !sent, start.elapsed());
+                reductions += u64::from(next < rate);
+                increases += u64::from(next > rate);
+                rate = next;
             } else if !sent {
                 if changed.elapsed() >= Duration::from_millis(500) {
                     rate = (rate * 4 / 5).max(10);
@@ -632,6 +663,7 @@ async fn capture(
     );
     if session.is_some() {
         if paced_viewer {
+            println!("Rate changes | down {reductions} | up {increases} | drops immediately after sent IDR {after_key}");
             println!("Recheck timing | late before read {late_before_read} | late during read {} | max read {:.3} ms",
                 drain.expired - late_before_read, max_read.as_secs_f64()*1000.);
             println!("Backlog recheck | attempts {} | admitted {} | late {} | still queued {} | no slack {} | max wait {:.3} ms | total wait {:.3} ms",

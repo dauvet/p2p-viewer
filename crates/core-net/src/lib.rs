@@ -75,15 +75,32 @@ fn valid_pin(pin: [u8; 6], reply: Control, deadline: Instant) -> bool {
     Instant::now() < deadline && reply == Control::Pair(pin)
 }
 
-// Each connection gets one fresh challenge, bound to its TLS stream.
+/// Normal hosts always issue a fresh challenge.
 pub async fn accept(c: Connection, display: impl FnOnce([u8; 6])) -> Result<Session> {
+    pair(c, new_pin()?, display).await
+}
+
+/// Only for explicit LAN tests. Never allow the fixed PIN for arbitrary peers.
+pub async fn accept_test_peer(
+    c: Connection,
+    peer: std::net::Ipv4Addr,
+    display: impl FnOnce([u8; 6]),
+) -> Result<Session> {
+    ensure!(
+        peer.is_private() || peer.is_loopback(),
+        "expected private IPv4 or loopback"
+    );
+    ensure!(c.remote_address().ip() == peer, "unexpected test peer");
+    pair(c, *b"000001", display).await
+}
+
+async fn pair(c: Connection, pin: [u8; 6], display: impl FnOnce([u8; 6])) -> Result<Session> {
     let (mut tx, mut rx) = timeout(SETUP, c.accept_bi()).await??;
     let remote = timeout(SETUP, read_control(&mut rx, 4)).await??;
     let local = capabilities(&c)?;
     let limit = negotiate(local, remote)?;
     tx.write_all(&Control::Capabilities(local).encode()?)
         .await?;
-    let pin = new_pin()?;
     let deadline = Instant::now() + PIN_TTL;
     display(pin);
     let reply = tokio::time::timeout_at(deadline, read_control(&mut rx, 7))

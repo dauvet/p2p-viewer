@@ -2,6 +2,12 @@
 
 Run in an unlocked interactive Windows session with an active unrotated AMD display, the AMD driver, Rust MSVC x64, Visual C++ and the Windows SDK. Cargo compiles the C++20 static library. The AMF headers under ../win-hwenc/vendor/amf are the required subset of [AMD AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0/amf/public/include), including the original license. The runtime is loaded from System32. There is no CPU fallback.
 
+## Temporary LAN test PIN
+
+In the Windows PowerShell session used to launch win-host, set $env:P2P_VIEWER_TEST_PEER to the Mac's current private IPv4 address in quotes. Enter 1 in the updated Mac viewer or client_cli. The host rejects other addresses before pairing. Only use on a trusted test network and verify the address before each session. A fixed PIN is public and the address can be reassigned. Fingerprint checks and the 60 s deadline remain active.
+
+Stop the host, run Remove-Item Env:P2P_VIEWER_TEST_PEER or close that PowerShell session, then restart win-host for random PINs. Invalid or non-private addresses fail startup. Loopback is allowed for local tests.
+
 ## Local verification
 
 From the repository root in PowerShell, run the following while a high-motion video or animation fills the first active AMD output. Use a 120 Hz or faster display and source for the 120 FPS run. When DXGI reports a refresh rate, capture and AMF use the lower of requested FPS and rounded Hz. Cursor-only events are counted and released without encoding. A static desktop generates fewer DXGI events. The host does not repeat old frames to inflate FPS.
@@ -54,7 +60,7 @@ Video uses one paired QUIC connection, starting at 25 Mbps CBR. The queue thresh
 
 Attempts equal admitted plus late plus still queued. No slack counts frames without time to retry. The timing line distinguishes deadlines missed before a queue read from deadlines crossed during a read, including thread preemption. Total wait is elapsed wall time, not CPU time. An admission can still time out during submission. Counts reflect local queue pressure, not delivery at the receiver.
 
-Local drops force a fresh IDR. The rate target falls by 20% on a drop outside the cooldown (500 ms cooldown, 10 Mbps floor) and recovers by 1 Mbps every three seconds without a reduction. A client RequestIDR takes effect on the next available frame. This controller observes sender pressure only. A periodic IDR also refreshes codec headers every 60 or 120 encoded frames.
+Local drops force a fresh IDR. For serve and test-stream at H.264 60 FPS, three drops within one second trigger a 10% cut rounded down to whole Mbps (500 ms cooldown, 10 Mbps floor). The target rises by 1 Mbps after three seconds without drops or rate changes, up to 25 Mbps. Other default modes retain the 20% cut on a drop outside the cooldown. RV21 and RV22 controls are unchanged. A client RequestIDR takes effect on the next available frame. This controller observes sender pressure only. A periodic IDR also refreshes codec headers every 60 or 120 encoded frames.
 
 For desktop runs, DXGI mode shows the reported output refresh rate when available. Acquired includes pointer-only events. Merged updates count additional accumulated frames per acquisition. Timeouts mean no frame was returned within the wait interval. Total wait includes timeouts. Late starts and skipped slots measure scheduling delays and can overlap with slow acquisition or encoding. Sender drops only concern network transmission and are always zero in bench mode.
 

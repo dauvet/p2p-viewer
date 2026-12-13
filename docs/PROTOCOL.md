@@ -32,6 +32,8 @@ The client opens the first bidirectional stream. Both peers exchange capabilitie
 | Client to host | 7 | 0x02, six ASCII digits, FIN |
 | Host to client | 2 | 0x03, result u8 (0 rejected, 1 accepted), FIN |
 
+For explicit win-host LAN tests restricted by P2P_VIEWER_TEST_PEER, the client shortcut 1 encodes as the six ASCII digits 000001. The host never falls back to a fixed PIN during normal pairing.
+
 Each later control message occupies a fresh bidirectional stream terminated by FIN. Opcodes are 0x04 for RequestIDR, 0x05 plus monitor u16, 0x06 plus text bytes and 0x07 plus image bytes. Clipboard payloads must be smaller than 10,000,000 bytes.
 
 Each reliable input event occupies one unidirectional stream terminated by FIN. Opcodes 1 and 2 carry a u16 scan code for key down and up. Opcodes 3 and 4 carry a u8 button for down and up. Opcode 5 carries a signed i32 wheel delta. Process streams in opening order.
