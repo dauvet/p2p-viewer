@@ -33,6 +33,7 @@ private struct ViewerScreen: View {
     @State private var fast = false
     @State private var trial: Task<Void, Never>?
     @State private var report = ""
+    @State private var summary = ""
     @State private var hud = true
     @State private var stats = ""
     @FocusState private var pinFocused: Bool
@@ -87,8 +88,14 @@ private struct ViewerScreen: View {
                     Label("P2P Viewer", systemImage: "display.2")
                         .font(.system(size: 27, weight: .semibold)).foregroundStyle(accent)
                     if viewer == nil { browser } else { pairing }
-                    if !report.isEmpty {
-                        Text(report).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    if !summary.isEmpty || !report.isEmpty {
+                        ScrollView {
+                            Text([summary, report].filter { !$0.isEmpty }.joined(separator: "\n"))
+                                .font(.system(.caption, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: report.isEmpty ? 42 : 112)
                     }
                     if !status.isEmpty {
                         Text(status).foregroundStyle(status == "Stream ended" ? Color.secondary : Color.orange)
@@ -185,6 +192,7 @@ private struct ViewerScreen: View {
         endpoint = address.contains(":") ? address : address + ":45321"
         status = ""
         report = ""
+        summary = ""
         fast = false
         vsync = true
         stats = "Waiting for video…"
@@ -261,6 +269,7 @@ private struct ViewerScreen: View {
         if trial != nil { report += "\nInterrupted" }
         trial?.cancel()
         trial = nil
+        if playing, let viewer { summary = viewer.sessionSummary }
         viewer?.stop()
         viewer = nil
         playing = false

@@ -7,6 +7,7 @@
 // Consumes the Rust allocation in all cases. Called only by the receive thread.
 - (BOOL)consume:(const uint8_t *)data length:(size_t)length flags:(uint8_t)flags frameID:(uint32_t)frameID;
 - (NSString *)statistics;
+@property(nonatomic, readonly) NSString *sessionSummary;
 - (void)beginTrial;
 - (NSString *)finishTrial;
 @end

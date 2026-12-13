@@ -11,6 +11,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
+      - run: cc -std=c11 -Wall -Werror apple/Tests/SessionMetrics.c -o "$RUNNER_TEMP/metrics" && "$RUNNER_TEMP/metrics"
       - run: bash scripts/run-mac.sh --build-only
       - run: xcrun -sdk macosx metal -c apple/P2PViewerMac/Renderer/Video.metal -o target/Video.air
       - run: cargo test --locked -p core-ffi

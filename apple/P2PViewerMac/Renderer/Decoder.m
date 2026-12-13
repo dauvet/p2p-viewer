@@ -1,4 +1,5 @@
 #import "Decoder.h"
+#import "SessionMetrics.h"
 #import "core_ffi.h"
 #import <Metal/Metal.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -28,6 +29,7 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     BOOL _hevc;
     unsigned _frames, _presented, _skipped, _errors;
     BOOL _started;
+    PVSessionMetrics _metrics;
     double _trialStart;
     NSMutableArray<NSNumber *> *_trialTimes;
     uint32_t _lastID;
@@ -181,6 +183,7 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
         if (displayed.presentedTime >= submitted) {
             @synchronized (self) {
                 self->_presented++;
+                pv_record(&self->_metrics, start, displayed.presentedTime);
                 // Attribute presentations by display time, not callback delivery time.
                 if (self->_trialTimes && displayed.presentedTime >= self->_trialStart &&
                     displayed.presentedTime < self->_trialStart + 12) {
@@ -250,6 +253,24 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     _bytes += length;
     _frames++;
     return YES;
+}
+
+static NSString *latencyBin(unsigned bin) {
+    return bin == PVOverflow ? @">=100" : [NSString stringWithFormat:@"%.1f", bin / 10.0];
+}
+
+- (NSString *)sessionSummary {
+    PVSessionMetrics snapshot;
+    @synchronized (self) {
+        snapshot = _metrics;
+    }
+    if (!snapshot.count) return @"No confirmed presentations";
+    NSString *rate = snapshot.last > snapshot.first
+        ? [NSString stringWithFormat:@"%.2f FPS", pv_fps(&snapshot)] : @"FPS unavailable";
+    return [NSString stringWithFormat:
+        @"Shown %llu in %.2f s  ·  %@\nMac only  p50 %@ ms  ·  p95 %@ ms",
+        (unsigned long long)snapshot.count, snapshot.last - snapshot.first, rate,
+        latencyBin(pv_percentile(&snapshot, 50)), latencyBin(pv_percentile(&snapshot, 95))];
 }
 
 - (void)beginTrial {
