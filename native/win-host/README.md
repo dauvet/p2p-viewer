@@ -31,6 +31,14 @@ In the Windows PowerShell session used to launch win-host, set $env:P2P_VIEWER_T
 
 Stop the host, run Remove-Item Env:P2P_VIEWER_TEST_PEER or close that PowerShell session, then restart win-host for random PINs. Invalid or non-private addresses fail startup. Loopback is allowed for local tests.
 
+## Input diagnostics
+
+Set `$env:P2P_VIEWER_INPUT_LOG="1"` before starting control. After pairing and capture startup the console prints the input log path under `%USERPROFILE%\.p2p-viewer` or P2P_VIEWER_DIR. Each session creates a separate input-*.log. Run `Remove-Item Env:P2P_VIEWER_INPUT_LOG` before the next launch to disable logging.
+
+Every five seconds the host reports the last lease mode, renewals, releases and counts for movement, button transitions, key transitions and wheel events. Each group shows received/accepted/denied/skipped actions after protocol validation. Skipped includes capture pauses, backoff and unmatched releases. A button action can include positioning. Accepted means the required SendInput calls succeeded. It cannot confirm application delivery. Cleanup attempts are separate from action counts. Win32 shows the last refusal code in the interval, including 0 if Windows supplied no detail.
+
+Compare ten seconds on the desktop, in the affected app and back on the desktop. Press Esc on the Mac to release the hidden pointer before changing modes. Share only the input log, never the full state directory.
+
 ## Windows input refusal
 
 If SendInput declines an event, the host keeps streaming video, drops the event and waits 250 ms before accepting fresh input. The host retries releases for previously held keys and buttons while connected. Return to the normal desktop and move the mouse to check recovery. Re-press any needed keys. A Win32 code of 0 means no error detail was supplied. Session expiry and protocol errors still stop control.

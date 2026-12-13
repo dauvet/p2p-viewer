@@ -143,7 +143,16 @@ impl Session {
         Ok(())
     }
 
-    pub async fn desktop_host(&self, mut apply: impl FnMut(Action) -> Result<()>) -> Result<()> {
+    pub async fn desktop_host(&self, apply: impl FnMut(Action) -> Result<()>) -> Result<()> {
+        self.desktop_host_observed(apply, |_| {}).await
+    }
+
+    /// Report validated lease renewals separately from OS input (true for relative motion).
+    pub async fn desktop_host_observed(
+        &self,
+        mut apply: impl FnMut(Action) -> Result<()>,
+        mut lease: impl FnMut(bool),
+    ) -> Result<()> {
         self.uni(OFFER).await?;
         self.uni(b"RM01").await?;
         let mut pointer = Pointer::default();
@@ -194,6 +203,7 @@ impl Session {
                     }
                     active = true;
                     deadline = Instant::now() + Duration::from_secs(2);
+                    lease(false);
                 }
                 Action::RelativeLease(x, y) => {
                     if !active {
@@ -209,6 +219,7 @@ impl Session {
                     }
                     active = true;
                     deadline = Instant::now() + Duration::from_secs(2);
+                    lease(true);
                 }
                 Action::RelativeButton(b, down, x, y) => {
                     ensure!(active && pointer.totals.is_some(), "relative mode required");

@@ -101,7 +101,7 @@ Flags 4 and 5 select IDs 5 (dual) then 8 (paced-dual). Both use LK12 for input. 
 
 ## 11. Focused desktop control (RC04)
 
-Only the control command offers RC04 on the paired primary video connection. In fixed-PIN mode a local Windows confirmation is also required. The host sends ASCII RC04 and FIN on a uni-stream after opening capture. No offer means view-only. LK12 diagnostics remain independent and never feed OS input.
+The control and agent commands offer RC04 on the paired primary video connection. Only agent mode with a fixed test PIN requires additional local confirmation. The host sends ASCII RC04 and FIN on a uni-stream after opening capture. No offer means view-only. LK12 diagnostics remain independent and never feed OS input.
 
 Client sequence numbers start at 1 and increase across both transports. All integers use network byte order. Absolute moves use a single MouseMove datagram with sequence as frame ID and two u16 coordinates from top left (0,0) to bottom right (65535,65535) inside the video. Discard moves while inactive and stale moves at or below the latest accepted sequence.
 

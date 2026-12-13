@@ -156,14 +156,19 @@ async fn run(simulated: bool) -> Result<()> {
                 );
                 Ok::<(), anyhow::Error>(())
             };
+            let mut leases = Vec::new();
             let (sent, received) = tokio::join!(
                 sender,
-                host.desktop_host(|event| {
-                    tx.send(event)?;
-                    Ok(())
-                })
+                host.desktop_host_observed(
+                    |event| {
+                        tx.send(event)?;
+                        Ok(())
+                    },
+                    |relative| leases.push(relative)
+                )
             );
             sent?;
+            assert_eq!(leases, [false, true]);
             assert_eq!(received.unwrap_err().to_string(), "control lease expired");
         }
         let key = InputEvent::Key {
