@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 mod input;
 use anyhow::{bail, ensure, Context, Result};
 use core_net::live::{
@@ -248,7 +249,7 @@ fn flags(data: &[u8], hevc: bool) -> Result<u8> {
     Ok(u8::from(key) | u8::from(hevc) << 1)
 }
 
-pub async fn run() -> Result<()> {
+pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_default();
     if !matches!(
@@ -256,6 +257,7 @@ pub async fn run() -> Result<()> {
         "bench"
             | "serve"
             | "control"
+            | "agent"
             | "pattern"
             | "pattern1440"
             | "test-stream"
@@ -272,7 +274,7 @@ pub async fn run() -> Result<()> {
         println!("win-host verify|verify-pattern [seconds_per_case=300] [port=45321]");
         println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
         println!("win-host live|live-pattern [seconds_per_codec=300] [port=45321]");
-        println!("win-host bench|serve|control|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
+        println!("win-host bench|serve|control|agent|pattern|pattern1440|test-stream [60|120] [h264|hevc] [seconds=30] [port=45321]");
         return Ok(());
     }
     let isolate = matches!(mode.as_str(), "isolate" | "isolate-pattern");
@@ -320,7 +322,7 @@ pub async fn run() -> Result<()> {
         "pattern1440" | "live-pattern" | "tune-pattern" | "verify-pattern" | "isolate-pattern" => {
             Source::Pattern1440
         }
-        "control" => {
+        "control" | "agent" => {
             use windows_sys::Win32::UI::HiDpi::*;
             ensure!(
                 unsafe {
@@ -396,10 +398,25 @@ pub async fn run() -> Result<()> {
         })
         .await?
     });
-    if mode == "control" && test_peer.is_some() {
+    if let Some(binding) = binding {
+        ensure!(
+            binding.set(Arc::downgrade(&session)).is_ok(),
+            "agent already paired"
+        );
+        tokio::task::yield_now().await;
+    }
+    if matches!(mode.as_str(), "control" | "agent") && test_peer.is_some() {
         println!("TEST PIN. Type allow on Windows to grant {addr} control of this desktop.");
-        let mut answer = String::new();
-        std::io::stdin().read_line(&mut answer)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut answer = String::new();
+            let _ = tx.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
+        });
+        let answer = tokio::time::timeout(Duration::from_secs(60), rx)
+            .await
+            .context("approval expired")?
+            .context("approval prompt closed")?
+            .context("cannot read host approval")?;
         ensure!(
             answer.trim() == "allow" && !session.disconnected(),
             "control denied"

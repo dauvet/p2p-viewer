@@ -1,5 +1,6 @@
 [package]
 name = "win-host"
+default-run = "win-host"
 version.workspace = true
 edition.workspace = true
 
@@ -11,7 +12,7 @@ tracing = { workspace = true }
 anyhow = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_Services", "Win32_System_RemoteDesktop", "Win32_Security", "Win32_System_Threading"] }
 
 [build-dependencies]
 cc = "1"

@@ -4,7 +4,10 @@ mod windows;
 #[cfg(windows)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    windows::run().await
+    if std::env::args().nth(1).as_deref() == Some("agent") {
+        return windows::agent::run().await;
+    }
+    windows::run(None).await
 }
 
 #[cfg(not(windows))]

@@ -2,6 +2,29 @@
 
 Run in an unlocked interactive Windows session with an active unrotated AMD display, the AMD driver, Rust MSVC x64, Visual C++ and the Windows SDK. Cargo compiles the C++20 static library. The AMF headers under ../win-hwenc/vendor/amf are the required subset of [AMD AMF](https://github.com/GPUOpen-LibrariesAndSDKs/AMF/tree/57ee0cfb0e1a08d9041f77435653794c1b012be0/amf/public/include), including the original license. The runtime is loaded from System32. There is no CPU fallback.
 
+## Optional managed desktop session
+
+The existing `control 60 h264 600` command remains standalone. The `agent` command adds an SCM service gate and an unlocked-console check. Both commands require a new pairing for every session. With the test PIN, enter `allow` on the Windows console within 60 seconds after verifying the client address.
+
+Build from the repository root with `cargo build --release --locked -p win-host`. This builds both programs. Only install the optional service on a machine you administer. The service runs on demand as LocalService. It has no network listener, capture, keyboard access, account credentials or process launcher. The agent runs in the foreground as the signed-in non-elevated user and owns the QUIC connection.
+
+For a first install, use an elevated PowerShell window in the repository root. Use a new administrator-owned directory under Program Files. Do not register the agent as a service.
+
+~~~powershell
+$ErrorActionPreference = "Stop"
+$folder = Join-Path $env:ProgramFiles "P2PViewerHost"
+New-Item -ItemType Directory -Path $folder
+$serviceExe = Join-Path $folder "host-service.exe"
+Copy-Item -LiteralPath .\target\release\host-service.exe -Destination $serviceExe
+$account = [pscredential]::new("NT AUTHORITY\LocalService", [System.Security.SecureString]::new())
+New-Service -Name P2PViewerHost -DisplayName "P2P Viewer session control" -BinaryPathName ('"' + $serviceExe + '"') -StartupType Manual -Credential $account
+Start-Service -Name P2PViewerHost
+~~~
+
+From a **normal** terminal on the unlocked Windows console, run `.\target\release\win-host.exe agent 60 h264 600`. Connect from the Mac as for standalone control. Only the managed mode monitors the service. The agent polls the service and console every 250 ms. A stopped, paused or restarted service, a locked or disconnected console, a user switch, or a failed state query ends the session. A brief change entirely between polls can go undetected. To verify, pause the service with `Suspend-Service P2PViewerHost` and check the viewer disconnects. After `Resume-Service P2PViewerHost`, explicitly start a new agent and pair again. Repeat with Windows lock and unlock. Elevated windows and secure desktops stay outside the agent's permissions.
+
+For removal in elevated PowerShell, stop the service if running, then run `sc.exe delete P2PViewerHost`. After Windows removes the registration the copied service executable can be removed. No service is installed during a build or a normal viewer session.
+
 ## Temporary LAN test PIN
 
 In the Windows PowerShell session used to launch win-host, set $env:P2P_VIEWER_TEST_PEER to the Mac's current private IPv4 address in quotes. Enter 1 in the updated Mac viewer or client_cli. The host rejects other addresses before pairing. Only use on a trusted test network and verify the address before each session. A fixed PIN is public and the address can be reassigned. Fingerprint checks and the 60 s deadline remain active.
