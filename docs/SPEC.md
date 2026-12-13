@@ -341,6 +341,7 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 
 - [x] Phase 4.1 implementation: opt-in control in the focused Mac window, physical key mapping, absolute pointer, drag, three buttons and vertical wheel. Paired Windows control uses the active user desktop and tracks held input. See [usage](../apple/P2PViewerMac/README.md#desktop-control).
 - [x] Owner confirmed Phase 4.1 basic live control on the Mac and Windows pair. Specific failure cases remain separate.
+- [x] Separate PIN pairing, Windows test approval and first confirmed Metal presentation. Keep Compare and control hidden during startup. Request up to three IDRs after RC04 while waiting for the first presentation.
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
 - [x] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
 - [x] Windows: Add relative motion to the scan code and absolute mouse implementation.

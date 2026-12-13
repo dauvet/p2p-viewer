@@ -265,6 +265,12 @@ static NSString *latencyBin(unsigned bin) {
     return bin == PVOverflow ? @">=100" : [NSString stringWithFormat:@"%.1f", bin / 10.0];
 }
 
+- (BOOL)hasPresentedFrame {
+    @synchronized (self) {
+        return _metrics.count > 0;
+    }
+}
+
 - (NSString *)sessionSummary {
     PVSessionMetrics snapshot;
     @synchronized (self) {

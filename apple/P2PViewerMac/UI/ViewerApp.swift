@@ -25,6 +25,9 @@ private struct ViewerScreen: View {
     @State private var scanning = false
     @State private var viewer: PVViewer?
     @State private var playing = false
+    @State private var videoReady = false
+    @State private var testPIN = false
+    @State private var startupHint = ""
     @State private var controlling = false
     @State private var controlError = ""
     @AppStorage("relativeMouse") private var relativeMouse = false
@@ -57,6 +60,14 @@ private struct ViewerScreen: View {
                         .padding(8).background(.black.opacity(0.8), in: Capsule())
                     Spacer()
                 }.padding().allowsHitTesting(false)
+            } else if playing && !videoReady {
+                VStack(spacing: 16) {
+                    ProgressView()
+                    Text("Paired · Waiting for the first picture").font(.headline)
+                    Text(startupHint).multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary).frame(maxWidth: 450)
+                    Button("Disconnect") { disconnect() }.keyboardShortcut("d")
+                }.padding(30).background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 18))
             } else if playing {
                 VStack {
                     HStack {
@@ -146,6 +157,30 @@ private struct ViewerScreen: View {
         .tint(accent)
         .onAppear { if viewer == nil { scan() } }
         .onDisappear { disconnect() }
+        .task(id: playing) {
+            guard playing, let surface = viewer else { return }
+            var readyTicks = 0
+            var ticks = 0
+            while !Task.isCancelled && playing && viewer === surface {
+                if surface.hasPresentedFrame {
+                    videoReady = true
+                    return
+                }
+                if surface.controlReady {
+                    readyTicks += 1
+                    if [10, 30, 60].contains(readyTicks) { surface.refreshVideo() }
+                    startupHint = readyTicks < 10
+                        ? "Windows control is ready. Starting video…"
+                        : "Windows control is ready. Move a window on the Windows desktop to generate a fresh frame."
+                } else if testPIN {
+                    startupHint = "Check the Windows host console. If it asks for approval, verify the Mac address and type allow within 60 seconds, then press Enter."
+                } else if ticks == 30 {
+                    startupHint = "Check the Windows host console for capture errors and move a window on the shared desktop."
+                }
+                ticks += 1
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
+        }
     }
 
     @ViewBuilder private var browser: some View {
@@ -231,7 +266,9 @@ private struct ViewerScreen: View {
         summary = ""
         fast = false
         vsync = true
-        stats = "Waiting for video…"
+        videoReady = false
+        startupHint = "Starting video…"
+        stats = "Video connected"
         let surface = PVViewer(frame: .zero)
         viewer = surface
         surface.start(endpoint, challenge: { hash, first in
@@ -257,6 +294,7 @@ private struct ViewerScreen: View {
 
     private func submit() {
         guard validPIN else { return }
+        testPIN = pin == "1" || pin == "000001"
         viewer?.submit(pin == "1" ? "000001" : pin)
         pin = ""
         fingerprint = ""
@@ -311,6 +349,8 @@ private struct ViewerScreen: View {
         controlError = ""
         viewer = nil
         playing = false
+        videoReady = false
+        testPIN = false
         fingerprint = ""
         verified = false
         pin = ""

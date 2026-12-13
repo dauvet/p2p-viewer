@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 pub struct PvInput {
     ready: Arc<AtomicBool>,
+    refresh: Arc<tokio::sync::Notify>,
     relative: Arc<AtomicBool>,
     tx: mpsc::Sender<Action>,
     rx: Mutex<Option<mpsc::Receiver<Action>>>,
@@ -27,6 +28,7 @@ pub extern "C" fn pv_input_new() -> *mut PvInput {
     let (tx, rx) = mpsc::channel(128);
     Box::into_raw(Box::new(PvInput {
         ready: Arc::default(),
+        refresh: Arc::default(),
         relative: Arc::default(),
         tx,
         rx: Mutex::new(Some(rx)),
@@ -39,6 +41,24 @@ pub extern "C" fn pv_input_new() -> *mut PvInput {
 pub unsafe extern "C" fn pv_input_free(input: *mut PvInput) {
     if !input.is_null() {
         drop(Box::from_raw(input));
+    }
+}
+
+/// # Safety
+/// Pass a live handle from pv_input_new. RC04 is sent after host approval and encoder startup.
+#[no_mangle]
+pub unsafe extern "C" fn pv_control_ready(input: *const PvInput) -> bool {
+    input
+        .as_ref()
+        .is_some_and(|p| p.ready.load(Ordering::Acquire))
+}
+
+/// # Safety
+/// Pass a live handle from pv_input_new. Request a fresh keyframe without enabling input.
+#[no_mangle]
+pub unsafe extern "C" fn pv_refresh_video(input: *const PvInput) {
+    if pv_control_ready(input) {
+        (*input).refresh.notify_one();
     }
 }
 
@@ -97,6 +117,7 @@ impl PvInput {
             .context("input already used")?;
         let ready = self.ready.clone();
         let relative = self.relative.clone();
+        let refresh = self.refresh.clone();
         tokio::spawn(async move {
             if s.wait_for_control().await.is_err() {
                 return;
@@ -109,7 +130,16 @@ impl PvInput {
                 }
             });
             for seq in 1..u32::MAX {
-                let Some(a) = rx.recv().await else { break };
+                let a = tokio::select! {
+                    action = rx.recv() => match action {
+                        Some(action) => action,
+                        None => break,
+                    },
+                    _ = refresh.notified() => {
+                        if s.request_idr().await.is_err() { break; }
+                        continue;
+                    }
+                };
                 if !ready.load(Ordering::Acquire) || s.desktop_send(seq, a).await.is_err() {
                     break;
                 }
@@ -322,8 +352,10 @@ mod tests {
     fn input_requires_offer_and_fails_closed_under_backpressure() {
         unsafe {
             let port = pv_input_new();
+            assert!(!pv_control_ready(port));
             assert!(!pv_input_send(port, 7, 0, 0, 0));
             (*port).ready.store(true, Ordering::Release);
+            assert!(pv_control_ready(port));
             for _ in 0..129 {
                 assert!(pv_input_send(port, 0, 0, 1, 1));
             }
@@ -332,6 +364,44 @@ mod tests {
             pv_input_free(port);
         }
     }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires UDP loopback"]
+    async fn first_picture_refresh_waits_for_approval_without_sending_input() -> Result<()> {
+        tokio::time::timeout(Duration::from_secs(10),async {
+            let dir=tempfile::tempdir()?;
+            let (ep,hash)=core_net::host(dir.path(),0)?;
+            let address=([127,0,0,1],ep.local_addr()?.port()).into();
+            let (tx,rx)=std::sync::mpsc::channel();
+            let listener=ep.clone();
+            let accept=tokio::spawn(async move {
+                let c=listener.accept().await.unwrap().await?;
+                core_net::accept(c,|pin|tx.send(pin).unwrap()).await
+            });
+            let (_client_ep,client)=core_net::connect(address,dir.path(),|fp,_|{
+                assert_eq!(fp,hash);
+                Ok(rx.recv_timeout(Duration::from_secs(2))?)
+            }).await?;
+            let host=accept.await??;
+            let port=unsafe{Box::from_raw(pv_input_new())};
+            port.start(Arc::new(client))?;
+            unsafe {pv_refresh_video(&*port);}
+            let request=async {
+                while !unsafe{pv_control_ready(&*port)}{
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                // The request attempted before RC04 must never be replayed.
+                assert!(tokio::time::timeout(Duration::from_millis(100),host.recv_control()).await.is_err());
+                unsafe{pv_refresh_video(&*port);}
+                assert!(matches!(host.recv_control().await?,protocol::ControlMessage::RequestIDR));
+                Ok::<(),anyhow::Error>(())
+            };
+            tokio::select!{
+                result=request=>result,
+                result=host.desktop_host(|_|panic!("refresh injected input"))=>panic!("unexpected end {result:?}")
+            }
+        }).await?
+    }
+
     #[test]
     fn malformed_samples() {
         for data in [&[][..], &[1, 2], &[0, 0, 1], &[0, 0, 1, 0, 0, 1, 5]] {

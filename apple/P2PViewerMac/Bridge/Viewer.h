@@ -17,6 +17,9 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly) NSString *sessionSummary;
 - (void)beginTrial;
 - (NSString *)finishTrial;
+@property(nonatomic, readonly) BOOL hasPresentedFrame;
+@property(nonatomic, readonly) BOOL controlReady;
+- (void)refreshVideo;
 @property(nonatomic) BOOL relativeMouse;
 @property(nonatomic) BOOL windowsKeys;
 @property(nonatomic) BOOL forwardShortcuts;

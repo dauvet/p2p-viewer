@@ -327,11 +327,15 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     return nil;
 }
 
+- (BOOL)hasPresentedFrame { return self.decoder.hasPresentedFrame; }
+- (BOOL)controlReady { return pv_control_ready(self.port); }
+- (void)refreshVideo { pv_refresh_video(self.port); }
+
 - (BOOL)beginControl:(void (^)(void))finished {
     NSEventModifierFlags held = NSEventModifierFlagCommand | NSEventModifierFlagOption |
         NSEventModifierFlagControl | NSEventModifierFlagShift;
     self.controlError = @"Start win-host control, wait for video and release modifier keys.";
-    if ((NSEvent.modifierFlags & held) || self.localMonitor || !self.window.isKeyWindow || self.decoder.videoAspect <= 0 ||
+    if ((NSEvent.modifierFlags & held) || self.localMonitor || !self.window.isKeyWindow || !self.hasPresentedFrame ||
         !NSApp.isActive) return NO;
     if (self.forwardShortcuts) {
         self.shortcutTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,

@@ -3,6 +3,7 @@
 
 @interface PVDecoder : NSObject
 @property(atomic, readonly) double videoAspect;
+@property(nonatomic, readonly) BOOL hasPresentedFrame;
 @property(nonatomic, readonly) NSString *failure;
 - (instancetype)initWithLayer:(CAMetalLayer *)layer;
 // Consumes the Rust allocation in all cases. Called only by the receive thread.
