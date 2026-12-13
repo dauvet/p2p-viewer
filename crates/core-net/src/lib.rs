@@ -191,6 +191,13 @@ impl Session {
         }
         Ok(())
     }
+    pub async fn request_idr(&self) -> Result<()> {
+        let (mut tx, _) = self.conn.open_bi().await?;
+        tx.write_all(&Control::RequestIDR.encode()?).await?;
+        tx.finish()?;
+        Ok(())
+    }
+
     /// Only use on a session dedicated to video datagrams.
     pub async fn recv_video(&self, state: &mut video::Depacketizer) -> Result<video::Frame> {
         loop {
@@ -198,9 +205,7 @@ impl Session {
             ensure!(packet.len() <= self.limit, "oversized datagram");
             let update = state.push(packet)?;
             if update.request_idr {
-                let (mut tx, _) = self.conn.open_bi().await?;
-                tx.write_all(&Control::RequestIDR.encode()?).await?;
-                tx.finish()?;
+                self.request_idr().await?;
             }
             if let Some(frame) = update.frame {
                 return Ok(frame);

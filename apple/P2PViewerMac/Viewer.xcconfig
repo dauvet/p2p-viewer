@@ -1,0 +1,14 @@
+SDKROOT = macosx
+MACOSX_DEPLOYMENT_TARGET = 14.0
+ONLY_ACTIVE_ARCH = YES
+SWIFT_VERSION = 6.0
+SWIFT_OBJC_BRIDGING_HEADER = Bridge/Viewer.h
+CLANG_ENABLE_MODULES = YES
+CLANG_ENABLE_OBJC_ARC = YES
+INFOPLIST_FILE = Info.plist
+PRODUCT_BUNDLE_IDENTIFIER = com.dauvet.P2PViewerMac
+PRODUCT_NAME = $(TARGET_NAME)
+CODE_SIGN_IDENTITY = -
+RUST_DIR = $(SRCROOT)/../../target
+HEADER_SEARCH_PATHS = "$(RUST_DIR)"
+OTHER_LDFLAGS = "$(RUST_DIR)/release/libcore_ffi.a" -framework AppKit -framework CoreFoundation -framework Security -framework SystemConfiguration -framework Network -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework Metal -framework VideoToolbox -liconv -lresolv -lz -lc++

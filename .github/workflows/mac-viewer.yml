@@ -1,0 +1,15 @@
+name: macOS viewer
+on:
+  push:
+    branches: [main]
+    paths: ['apple/**', 'scripts/*mac*.sh', 'crates/**', 'Cargo.*', '.github/workflows/mac-viewer.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/run-mac.sh --build-only
+      - run: cargo test --locked -p core-ffi

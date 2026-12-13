@@ -1,0 +1,18 @@
+#import <AppKit/AppKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+// All notifications arrive on the main queue. Each view represents one connection.
+NS_SWIFT_UI_ACTOR
+@interface PVViewer : NSView
++ (void)scan:(void (^)(NSArray<NSString *> *, NSString * _Nullable))completion;
+- (void)start:(NSString *)address
+    challenge:(void (^)(NSString *, BOOL))challenge
+       paired:(void (^)(void))paired
+        stats:(void (^)(NSString *))stats
+        ended:(void (^)(NSString *))ended;
+- (void)submit:(NSString *)digits;
+- (void)stop;
+@end
+
+NS_ASSUME_NONNULL_END

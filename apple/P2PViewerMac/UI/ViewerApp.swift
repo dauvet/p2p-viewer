@@ -1,0 +1,195 @@
+import SwiftUI
+
+@main
+struct ViewerApp: App {
+    var body: some Scene {
+        Window("P2P Viewer", id: "viewer") {
+            ViewerScreen()
+                .frame(minWidth: 820, minHeight: 520)
+                .preferredColorScheme(.dark)
+        }
+        .defaultSize(width: 1120, height: 700)
+        .windowResizability(.contentMinSize)
+    }
+}
+
+private struct Surface: NSViewRepresentable {
+    let viewer: PVViewer
+    func makeNSView(context: Context) -> PVViewer { viewer }
+    func updateNSView(_ nsView: PVViewer, context: Context) {}
+}
+
+private struct ViewerScreen: View {
+    @AppStorage("endpoint") private var endpoint = ""
+    @State private var hosts: [String] = []
+    @State private var scanning = false
+    @State private var viewer: PVViewer?
+    @State private var playing = false
+    @State private var fingerprint = ""
+    @State private var verified = false
+    @State private var pin = ""
+    @State private var status = ""
+    @State private var hud = true
+    @State private var stats = ""
+    @FocusState private var pinFocused: Bool
+
+    private let accent = Color(red: 0.28, green: 0.88, blue: 0.78)
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let viewer {
+                Surface(viewer: viewer).id(ObjectIdentifier(viewer))
+            }
+            if playing {
+                VStack {
+                    HStack {
+                        if hud {
+                            Text(stats).font(.system(.caption, design: .monospaced))
+                                .monospacedDigit().padding(10).background(.black.opacity(0.74), in: Capsule())
+                        }
+                        Spacer()
+                        Button { hud.toggle() } label: { Image(systemName: "gauge.with.dots.needle.50percent") }
+                            .help("Toggle statistics").keyboardShortcut("i")
+                        Button { viewer?.window?.toggleFullScreen(nil) } label: {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        }.help("Full screen")
+                        Button("Disconnect") { disconnect() }.keyboardShortcut("d")
+                    }
+                    Spacer()
+                }.padding()
+            } else {
+                LinearGradient(colors: [Color(red: 0.07, green: 0.13, blue: 0.19),
+                                        Color(red: 0.035, green: 0.05, blue: 0.08)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
+                VStack(alignment: .leading, spacing: 20) {
+                    Label("P2P Viewer", systemImage: "display.2")
+                        .font(.system(size: 27, weight: .semibold)).foregroundStyle(accent)
+                    if viewer == nil { browser } else { pairing }
+                    if !status.isEmpty {
+                        Text(status).foregroundStyle(.orange).textSelection(.enabled)
+                    }
+                }
+                .padding(30).frame(width: 530, alignment: .leading)
+                .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 22))
+                .overlay(RoundedRectangle(cornerRadius: 22).stroke(.white.opacity(0.1)))
+            }
+        }
+        .tint(accent)
+        .onAppear { if viewer == nil { scan() } }
+        .onDisappear { disconnect() }
+    }
+
+    @ViewBuilder private var browser: some View {
+        HStack {
+            Text("Nearby Windows hosts").font(.headline)
+            Spacer()
+            if scanning { ProgressView().controlSize(.small) }
+            Button("Refresh", systemImage: "arrow.clockwise", action: scan).disabled(scanning)
+        }
+        if hosts.isEmpty {
+            Text(scanning ? "Searching the local network…" : "No hosts found. Enter the Windows IPv4 address below.")
+                .foregroundStyle(.secondary)
+        } else {
+            ScrollView {
+                ForEach(hosts, id: \.self) { entry in
+                    let parts = entry.components(separatedBy: "\t")
+                    Button { connect(parts.last ?? "") } label: {
+                        HStack {
+                            Image(systemName: "desktopcomputer").foregroundStyle(accent)
+                            Text(String(parts[0].prefix(while: { $0 != "." })))
+                            Spacer()
+                            Text(parts.last ?? "").monospacedDigit().foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                        }.padding(12).background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+                    }.buttonStyle(.plain)
+                }
+            }.frame(height: min(144, CGFloat(hosts.count) * 48))
+        }
+        Divider()
+        Text("Direct connection").font(.headline)
+        HStack {
+            TextField("IPv4 or IPv4:45321", text: $endpoint)
+                .textFieldStyle(.roundedBorder).onSubmit { connect(endpoint) }
+            Button("Connect") { connect(endpoint) }.buttonStyle(.borderedProminent)
+                .disabled(endpoint.isEmpty)
+        }.controlSize(.large)
+        Label("View only   ·   QUIC   ·   TLS 1.3", systemImage: "lock.shield")
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    @ViewBuilder private var pairing: some View {
+        if fingerprint.isEmpty {
+            HStack { ProgressView().controlSize(.small); Text("Connecting to \(endpoint)…") }
+        } else {
+            Text("Pair with \(endpoint)").font(.headline)
+            Text("Check the SHA-256 fingerprint on Windows before entering the one-time PIN.")
+            Text(fingerprint).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+            Toggle("The fingerprints match", isOn: $verified)
+            SecureField("6-digit PIN · expires in 60 seconds", text: $pin)
+                .focused($pinFocused).onSubmit { submit() }
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+        }
+        HStack {
+            Button("Cancel") { disconnect() }.keyboardShortcut(.cancelAction)
+            Spacer()
+            if !fingerprint.isEmpty {
+                Button("Start viewing") { submit() }.buttonStyle(.borderedProminent).disabled(!validPIN)
+            }
+        }
+    }
+
+    private var validPIN: Bool {
+        verified && pin.utf8.count == 6 && pin.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    private func scan() {
+        guard !scanning else { return }
+        scanning = true
+        status = ""
+        PVViewer.scan { results, error in
+            scanning = false
+            hosts = results
+            if viewer == nil, let error { status = error }
+        }
+    }
+
+    private func connect(_ value: String) {
+        let address = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard viewer == nil, !address.isEmpty else { return }
+        endpoint = address.contains(":") ? address : address + ":45321"
+        status = ""
+        stats = "Waiting for video…"
+        let surface = PVViewer(frame: .zero)
+        viewer = surface
+        surface.start(endpoint, challenge: { hash, first in
+            fingerprint = hash
+            verified = !first
+            pinFocused = true
+        }, paired: {
+            playing = true
+        }, stats: { line in
+            stats = line
+        }, ended: { message in
+            disconnect()
+            status = message
+        })
+    }
+
+    private func submit() {
+        guard validPIN else { return }
+        viewer?.submit(pin)
+        pin = ""
+        fingerprint = ""
+        verified = false
+    }
+
+    private func disconnect() {
+        viewer?.stop()
+        viewer = nil
+        playing = false
+        fingerprint = ""
+        verified = false
+        pin = ""
+    }
+}

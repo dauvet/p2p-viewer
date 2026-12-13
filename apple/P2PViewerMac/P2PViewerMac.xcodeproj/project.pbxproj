@@ -1,0 +1,55 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  AAAAAAAAAAAAAAAAAAAAAAF0 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "UI/ViewerApp.swift"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAF1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "Bridge/Viewer.m"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAF2 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "Renderer/Decoder.m"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAF3 = {isa = PBXFileReference; lastKnownFileType = text; path = "Renderer/Video.metal"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAF4 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Bridge/Viewer.h"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAF5 = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "Renderer/Decoder.h"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAF6 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAB0 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAF0; };
+  AAAAAAAAAAAAAAAAAAAAAAB1 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAF1; };
+  AAAAAAAAAAAAAAAAAAAAAAB2 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAF2; };
+  AAAAAAAAAAAAAAAAAAAAAAB3 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAAF3; };
+  AAAAAAAAAAAAAAAAAAAAAAA0 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = P2PViewerMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+  AAAAAAAAAAAAAAAAAAAAAAA1 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAF0,AAAAAAAAAAAAAAAAAAAAAAF1,AAAAAAAAAAAAAAAAAAAAAAF2,AAAAAAAAAAAAAAAAAAAAAAF3,AAAAAAAAAAAAAAAAAAAAAAF4,AAAAAAAAAAAAAAAAAAAAAAF5,AAAAAAAAAAAAAAAAAAAAAAF6,AAAAAAAAAAAAAAAAAAAAAAF7,AAAAAAAAAAAAAAAAAAAAAAA2,); sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAA2 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAAA0,); name = Products; sourceTree = "<group>"; };
+  AAAAAAAAAAAAAAAAAAAAAAA3 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAAB0,AAAAAAAAAAAAAAAAAAAAAAB1,AAAAAAAAAAAAAAAAAAAAAAB2,); runOnlyForDeploymentPostprocessing = 0; };
+  AAAAAAAAAAAAAAAAAAAAAAA4 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAAB3,); runOnlyForDeploymentPostprocessing = 0; };
+  AAAAAAAAAAAAAAAAAAAAAAA5 = {
+   isa = PBXNativeTarget;
+   buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAAC0;
+   buildPhases = (AAAAAAAAAAAAAAAAAAAAAAA3,AAAAAAAAAAAAAAAAAAAAAAA4,);
+   buildRules = ();
+   dependencies = ();
+   name = P2PViewerMac;
+   productName = P2PViewerMac;
+   productReference = AAAAAAAAAAAAAAAAAAAAAAA0;
+   productType = "com.apple.product-type.application";
+  };
+  AAAAAAAAAAAAAAAAAAAAAAA6 = {
+   isa = PBXProject;
+   buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAAC1;
+   compatibilityVersion = "Xcode 14.0";
+   developmentRegion = en;
+   knownRegions = (en, Base,);
+   mainGroup = AAAAAAAAAAAAAAAAAAAAAAA1;
+   productRefGroup = AAAAAAAAAAAAAAAAAAAAAAA2;
+   projectDirPath = "";
+   projectRoot = "";
+   targets = (AAAAAAAAAAAAAAAAAAAAAAA5,);
+  };
+  AAAAAAAAAAAAAAAAAAAAAAC0 = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAAD0,AAAAAAAAAAAAAAAAAAAAAAD1,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  AAAAAAAAAAAAAAAAAAAAAAC1 = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAAE0,AAAAAAAAAAAAAAAAAAAAAAE1,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+  AAAAAAAAAAAAAAAAAAAAAAD0 = {isa = XCBuildConfiguration; name = Debug; buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; };
+  AAAAAAAAAAAAAAAAAAAAAAE0 = {isa = XCBuildConfiguration; name = Debug; baseConfigurationReference = AAAAAAAAAAAAAAAAAAAAAAF7; buildSettings = {}; };
+  AAAAAAAAAAAAAAAAAAAAAAD1 = {isa = XCBuildConfiguration; name = Release; buildSettings = { SWIFT_OPTIMIZATION_LEVEL = "-O"; }; };
+  AAAAAAAAAAAAAAAAAAAAAAE1 = {isa = XCBuildConfiguration; name = Release; baseConfigurationReference = AAAAAAAAAAAAAAAAAAAAAAF7; buildSettings = {}; };
+  AAAAAAAAAAAAAAAAAAAAAAF7 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Viewer.xcconfig; sourceTree = "<group>"; };
+ };
+ rootObject = AAAAAAAAAAAAAAAAAAAAAAA6;
+}

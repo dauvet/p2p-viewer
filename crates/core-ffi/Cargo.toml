@@ -10,3 +10,4 @@ crate-type = ["staticlib", "cdylib"]
 protocol = { path = "../protocol" }
 core-net = { path = "../core-net" }
 tokio = { workspace = true }
+anyhow = "1"

@@ -100,6 +100,7 @@ dependencies = [
 name = "core-ffi"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "core-net",
  "protocol",
  "tokio",
