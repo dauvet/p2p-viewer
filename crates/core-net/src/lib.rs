@@ -1,4 +1,5 @@
 pub mod benchmark;
+pub mod cursor;
 pub mod desktop;
 pub mod discovery;
 mod identity;

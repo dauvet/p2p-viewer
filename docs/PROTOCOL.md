@@ -112,3 +112,11 @@ Each reliable action occupies one client uni-stream in opening order, terminated
 A capable host sends a second uni-stream containing RM01 and FIN after RC04. The client uses relative mode only after seeing this offer. Absolute mode still works with RC04 alone. Switching modes requires releasing control first.
 
 Relative movement uses MouseMove with a five-byte payload. Two big-endian wrapping u16 counters (right and down) are followed by marker byte 1. Reliable opcode 8 carries the two counters to start or renew the relative lease. Opcodes 9 and 10 carry button down and up with the same layout as 3 and 4 but with counters instead of coordinates. The host starts from the first lease, applies signed differences modulo 65536 for newer sequences, and applies a button after any missing motion. A newer lease also repairs a lost final movement. Assume fewer than 32768 counts per axis between accepted samples. Windows pointer acceleration may affect the resulting cursor distance.
+
+### Remote desktop pointer (CU01)
+
+A paired control host opens one dedicated bidirectional QUIC stream and sends CU01. After RM01 the viewer echoes CU01 and finishes its sending half. Older viewers need not reply. The host waits for this acknowledgement before sending any cursor records. Capture publishes only the latest state without waiting for the stream. Cursor traffic is independent of the video datagram reader and reliable input streams.
+
+Each record has a 25-byte header in network byte order. Byte 0 is 0 for hidden, 1 for reuse, 2 for BGRA color and 3 for masked BGRA. The remaining fields are signed i32 x and y of the bitmap origin relative to the captured output, u32 output width and height and u32 bitmap width and height. Hidden records ignore the other fields. Reuse and hidden records carry no pixels and retain the last transmitted shape. Types 2 and 3 carry width × height × 4 tightly packed bytes, at most 512 × 512 pixels. Masked alpha 0 replaces RGB, 255 XORs RGB. Monochrome AND and XOR planes are converted to masked BGRA before transmission.
+
+Only the relative control lease enables the overlay. A hidden DXGI pointer may already be part of the video. The receiver clips to the video viewport, suppresses mismatched resolutions and clears cached display state on release. Cursor-only redraws do not contribute to video FPS or latency samples.

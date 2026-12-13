@@ -85,6 +85,7 @@ async fn run(simulated: bool) -> Result<()> {
         }
         if attempt == 1 {
             use core_net::desktop::Action::*;
+            exercise_cursor(&host, &client).await?;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let sender = async {
                 client.wait_for_control().await?;
@@ -255,4 +256,59 @@ async fn run(simulated: bool) -> Result<()> {
     assert!(result.is_err());
     worker.await?;
     Ok(())
+}
+
+async fn exercise_cursor(host: &core_net::Session, client: &core_net::Session) -> Result<()> {
+    use core_net::cursor::{Cursor, Shape};
+    use std::sync::Arc;
+    let (out, updates) = tokio::sync::watch::channel(Cursor::default());
+    let (publish, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    let check = async {
+        assert!(incoming
+            .recv()
+            .await
+            .unwrap_or_else(Cursor::default)
+            .shape
+            .is_none());
+        let mut pos = Cursor {
+            x: -4,
+            y: 42,
+            screen: [2560, 1440],
+            shape: Some(Arc::new(Shape {
+                width: 64,
+                height: 64,
+                masked: false,
+                bgra: vec![77; 64 * 64 * 4],
+            })),
+        };
+        out.send_replace(pos.clone());
+        let first = incoming.recv().await.unwrap();
+        assert_eq!(first.x, -4);
+        let image = first.shape.unwrap();
+        assert_eq!(image.bgra.len(), 64 * 64 * 4);
+        out.send_replace(Cursor::default());
+        assert!(incoming.recv().await.unwrap().shape.is_none());
+        pos.y = 100;
+        out.send_replace(pos.clone());
+        let moved = incoming.recv().await.unwrap();
+        assert_eq!(moved.y, 100);
+        assert!(Arc::ptr_eq(&image, moved.shape.as_ref().unwrap()));
+        pos.screen = [1920, 1080];
+        pos.shape = Some(Arc::new(Shape {
+            width: 1,
+            height: 1,
+            masked: true,
+            bgra: vec![0, 0, 0, 255],
+        }));
+        out.send_replace(pos);
+        let new = incoming.recv().await.unwrap();
+        assert_eq!(new.screen, [1920, 1080]);
+        assert!(new.shape.unwrap().masked);
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {
+        r=check=>r,
+        r=host.send_cursor(updates)=>panic!("cursor sender ended early {r:?}"),
+        r=client.receive_cursor(|p|publish.send(p).unwrap())=>panic!("cursor receiver ended early {r:?}"),
+    }
 }

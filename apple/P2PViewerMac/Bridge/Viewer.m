@@ -77,6 +77,13 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
     }
 }
 
+static bool cursorUpdate(void *context, const PvCursor *cursor) {
+    @autoreleasepool {
+        PVViewer *viewer = (__bridge PVViewer *)context;
+        return [viewer.decoder updateCursor:cursor];
+    }
+}
+
 @implementation PVViewer
 
 + (BOOL)requestAccessibility {
@@ -148,7 +155,11 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
 - (void)layout {
     [super layout];
     CGSize size = [self convertSizeToBacking:self.bounds.size];
-    if (size.width > 0 && size.height > 0) ((CAMetalLayer *)self.layer).drawableSize = size;
+    CAMetalLayer *layer = (CAMetalLayer *)self.layer;
+    if (size.width > 0 && size.height > 0 && !CGSizeEqualToSize(size, layer.drawableSize)) {
+        layer.drawableSize = size;
+        pv_redraw(self.port);
+    }
 }
 
 - (void)viewDidChangeBackingProperties {
@@ -168,12 +179,13 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
         self.decoder = [[PVDecoder alloc] initWithLayer:layer];
         PvCallbacks callbacks = { (__bridge void *)self, challenge, paired, stopped, frame };
-        char *error = self.decoder.failure ? NULL : pv_view_control(address.UTF8String, callbacks, self.port);
+        char *error = self.decoder.failure ? NULL : pv_view_cursor(address.UTF8String, callbacks, self.port, cursorUpdate);
         NSString *message = self.decoder.failure ?: (error ? [NSString stringWithUTF8String:error] : @"Stream ended");
         pv_error_free(error);
         self.finalSummary = self.decoder.sessionSummary;
         self.decoder = nil;
         dispatch_async(dispatch_get_main_queue(), ^{
+            [self endControl];
             if (!self.cancelled) ended(message);
             self.challengeBlock = nil;
             self.pairedBlock = nil;
@@ -344,6 +356,10 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     self.controlError = @"Start win-host control, wait for video and release modifier keys.";
     if ((NSEvent.modifierFlags & held) || self.localMonitor || !self.window.isKeyWindow || !self.hasPresentedFrame ||
         !NSApp.isActive) return NO;
+    if (self.relativeMouse && !pv_cursor_ready(self.port)) {
+        self.controlError = @"Waiting for Windows cursor support. Update win-host or turn off Lock pointer.";
+        return NO;
+    }
     if (self.forwardShortcuts) {
         self.shortcutTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
             kCGEventTapOptionDefault, CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp),
@@ -394,7 +410,7 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     }];
     self.lease = [NSTimer timerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *timer) {
         PVViewer *viewer = weak;
-        if (!viewer.window.isKeyWindow || !NSApp.isActive || !pv_input_send(viewer.port, viewer.lockedPointer ? 8 : 7, 0, viewer.totalX, viewer.totalY))
+        if (!viewer.window.isKeyWindow || !NSApp.isActive || (viewer.lockedPointer && !pv_cursor_ready(viewer.port)) || !pv_input_send(viewer.port, viewer.lockedPointer ? 8 : 7, 0, viewer.totalX, viewer.totalY))
             [viewer endControl];
     }];
     [NSRunLoop.mainRunLoop addTimer:self.lease forMode:NSRunLoopCommonModes];

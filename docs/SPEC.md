@@ -353,6 +353,8 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [x] Add [stable local signing and app-scoped Accessibility migration](../apple/P2PViewerMac/README.md#rebuilds-and-accessibility) to the Mac launcher.
 - [x] Refresh stale P2PViewerMac Accessibility entries on changed ad hoc builds and request access from the launched viewer before pairing. Preserve unchanged signatures.
 - [ ] Verify the user grant survives a changed build signed by the same identity on macOS.
+- [x] CU01 remote pointer for relative control. Extract DXGI shapes before release, coalesce position updates over QUIC, composite in Metal and redraw the last frame on idle desktops. Suppress the overlay in absolute mode.
+- [ ] Check actual Windows cursor visibility, text and resize shapes, hotspot alignment, idle motion, Retina resizing, fullscreen recovery and release on physical Windows and Mac hardware.
 - [ ] Verify relative lock, both keymaps and opt-in shortcut forwarding on Mac hardware. Confirm pointer release after Escape and focus loss.
 - [x] Add optional [LocalService lifecycle control and a non-elevated interactive agent](../native/win-host/README.md#optional-managed-desktop-session). The agent terminates its managed session on lock, service stop or loss of the local console.
 - [ ] Verify installed service pause, resume, stop, user switching and lock termination on Windows. Validate standard desktop applications separately from elevated ones.

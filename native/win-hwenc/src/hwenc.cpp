@@ -9,6 +9,7 @@
 #include <components/VideoEncoderHEVC.h>
 #include <cstdio>
 #include <memory>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 using namespace amf;
@@ -24,6 +25,38 @@ static void fail(const char* where, unsigned code) {
 #define AM(call) do { AMF_RESULT result_ = (call); if (result_ != AMF_OK) fail(#call, result_); } while(0)
 
 struct HwEncContext {
+    bool trackPointer{}, changed{};
+    HwPointer pointer{};
+    std::vector<uint8_t> bitmap;
+    void updatePointer(const DXGI_OUTDUPL_FRAME_INFO& info) {
+        changed = info.LastMouseUpdateTime.QuadPart || info.PointerShapeBufferSize;
+        if (!changed) return;
+        if (info.LastMouseUpdateTime.QuadPart) {
+            pointer.visible = info.PointerPosition.Visible != FALSE;
+            // DXGI reports the bitmap origin in output coordinates, not the hotspot.
+            if (pointer.visible) {
+                pointer.x = info.PointerPosition.Position.x;
+                pointer.y = info.PointerPosition.Position.y;
+            }
+        }
+        pointer.length = 0;
+        pointer.type = 0;
+        if (!info.PointerShapeBufferSize) return;
+        pointer.type = UINT32_MAX; // Invalidate the cached shape on a failed read.
+        if (info.PointerShapeBufferSize > 2 * 1024 * 1024) return;
+        bitmap.resize(info.PointerShapeBufferSize);
+        DXGI_OUTDUPL_POINTER_SHAPE_INFO shape{};
+        UINT used = 0;
+        HRESULT status = duplication->GetFramePointerShape(info.PointerShapeBufferSize,
+            bitmap.data(), &used, &shape);
+        if (FAILED(status) || !used || used > bitmap.size()) return;
+        pointer.type = shape.Type;
+        pointer.width = shape.Width;
+        pointer.height = shape.Height;
+        pointer.pitch = shape.Pitch;
+        pointer.length = used;
+        pointer.pixels = bitmap.data();
+    }
     HMODULE runtime{};
     ComPtr<ID3D11Device> device;
     ComPtr<IDXGIOutputDuplication> duplication;
@@ -226,6 +259,7 @@ struct HwEncContext {
         // Release the AMF input and all texture references before ReleaseFrame.
         // A failed release invalidates this result, including pointer-only polls.
         auto frame = desktop_frame::consume(*duplication.Get(), [&] {
+            if (trackPointer) updatePointer(info);
             const int result = info.LastPresentTime.QuadPart ? encode(idr, resource) : 2;
             resource.Reset();
             return result;
@@ -347,6 +381,12 @@ extern "C" int hw_next(HwEncContext* p, int idr, uint32_t mbps, uint32_t wait_ms
         return 1;
     } catch (Failure&) {} catch (...) { strcpy_s(message,"AMF capture failed"); }
     return -1;
+}
+extern "C" void hw_track_pointer(HwEncContext* p) { p->trackPointer = true; }
+extern "C" int hw_pointer(const HwEncContext* p, HwPointer* out) {
+    if (!p->changed) return 0;
+    *out = p->pointer;
+    return 1;
 }
 extern "C" void hw_close(HwEncContext* p) { delete p; }
 

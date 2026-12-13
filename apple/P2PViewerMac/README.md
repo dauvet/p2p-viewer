@@ -41,6 +41,8 @@ For a hardware check, use a blank Notepad document. Type, select with Command-A,
 
 Open the sliders menu before clicking the keyboard icon. Settings are remembered on the Mac. The defaults remain absolute pointing, Mac shortcuts and local system shortcuts.
 
-- **Lock pointer** hides and disconnects the local pointer from mouse motion. Use it for applications driven by relative motion. Escape or loss of focus restores the pointer. Use absolute mode if you need a visible pointer on the remote desktop.
+- **Lock pointer** hides and disconnects the local pointer from mouse motion. Use it for applications driven by relative motion. Escape or loss of focus restores the pointer. With both ends updated, Metal draws the separate Windows cursor over the video even on a static desktop. A cursor already drawn into the video stays in the picture. If an application hides its pointer, the viewer does not invent one. If the cursor stream is unavailable, turn off Lock pointer to use the Mac cursor.
+
+  Check on a stationary Windows desktop first. Move over text, window edges and each corner, then resize the viewer and switch away. Press Escape and verify the Mac cursor returns. In absolute mode the viewer disables the extra overlay.
 - **Windows** maps Command to Win and Control to Ctrl. Mac mode swaps those roles. Option remains Alt.
 - **Forward shortcuts** requests a session event tap only during focused control. It redirects Command with Tab, Space or grave using the selected mapping. Other system shortcuts remain local. If macOS denies access, allow Accessibility for the viewer or disable this option. Escape stays local. Use both updated binaries for relative mode.

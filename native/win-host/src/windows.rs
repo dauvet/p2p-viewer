@@ -1,5 +1,6 @@
 pub(crate) mod agent;
 mod input;
+mod pointer;
 use anyhow::{bail, ensure, Context, Result};
 use core_net::live::{
     tune::{Suite, Trial, CASES},
@@ -83,6 +84,7 @@ struct Encoder {
     wait_ms: u32,
     retry_pointer: bool,
     cursor: CursorSlots,
+    pointer: Option<pointer::Tracker>,
 }
 
 #[derive(Default)]
@@ -206,6 +208,7 @@ impl Encoder {
             wait_ms: 1000 / actual,
             retry_pointer: false,
             cursor: CursorSlots::default(),
+            pointer: None,
         })
     }
     // On a transient failure the native context retains the output identity
@@ -214,6 +217,9 @@ impl Encoder {
         match unsafe { hw_reopen(&mut self.ctx, rate) } {
             1 => {
                 self.wait_ms = 1000 / self.stats().fps;
+                if let Some(tracker) = self.pointer.as_mut() {
+                    tracker.enable(self.ctx);
+                }
                 Ok(true)
             }
             0 => Ok(false),
@@ -249,7 +255,7 @@ impl Encoder {
         let (mut data, mut len, mut us) = (std::ptr::null(), 0, 0);
         // The exclusive borrow keeps the AMF buffer alive through the send.
         let mut poll = |wait_ms| unsafe {
-            hw_next(
+            let code = hw_next(
                 self.ctx,
                 idr.into(),
                 rate,
@@ -257,7 +263,15 @@ impl Encoder {
                 &mut data,
                 &mut len,
                 &mut us,
-            )
+            );
+            if let Some(tracker) = &mut self.pointer {
+                match code {
+                    1 | 2 => tracker.poll(self.ctx),
+                    -2 => tracker.reset(),
+                    _ => {}
+                }
+            }
+            code
         };
         let status = if self.retry_pointer {
             let start = Instant::now();
@@ -774,10 +788,9 @@ async fn capture(
     let mut encoder = Encoder::open(fps, hevc, source, adaptive, au_bytes)?;
     let mut fps = encoder.stats().fps;
     let input = if matches!(source, Source::Control) {
-        Some(input::start(
-            session.context("missing paired session")?.clone(),
-            encoder.stats(),
-        ))
+        let peer = session.context("missing paired session")?.clone();
+        encoder.pointer = Some(pointer::Tracker::start(encoder.ctx, peer.clone()));
+        Some(input::start(peer, encoder.stats()))
     } else {
         None
     };

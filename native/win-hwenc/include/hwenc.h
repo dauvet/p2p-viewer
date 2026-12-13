@@ -19,6 +19,14 @@ int hw_reopen(HwEncContext** ctx, uint32_t mbps);
 // HW_REOPEN_REQUIRED means the frame acquisition or release invalidated duplication.
 // 2 means pointer only (lease released), 1 encoded, 0 timeout, -1 error. Compressed bytes valid until next call.
 int hw_next(HwEncContext*, int idr, uint32_t mbps, uint32_t wait_ms, const uint8_t** data, uint32_t* len, uint32_t* encode_us);
+typedef struct HwPointer {
+    int32_t x, y;
+    uint32_t visible, type, width, height, pitch, length;
+    const uint8_t* pixels;
+} HwPointer;
+// Must be enabled after each open. Pixel storage is valid until the next hw_next.
+void hw_track_pointer(HwEncContext*);
+int hw_pointer(const HwEncContext*, HwPointer*);
 void hw_close(HwEncContext*);
 #ifdef __cplusplus
 }

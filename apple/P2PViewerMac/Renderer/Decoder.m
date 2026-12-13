@@ -24,6 +24,11 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
 
 @implementation PVDecoder {
     CAMetalLayer *_layer;
+    // Only the serial receive thread touches these. Keep one GPU-backed
+    // decoded surface for pointer-only updates on an idle desktop.
+    CVPixelBufferRef _lastImage;
+    id<MTLTexture> _cursorTexture;
+    PvCursor _cursor;
     CVMetalTextureCacheRef _cache;
     id<MTLCommandQueue> _commands;
     id<MTLRenderPipelineState> _pipeline;
@@ -80,6 +85,7 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
 
 - (void)dealloc {
     [self reset];
+    if (_lastImage) CVPixelBufferRelease(_lastImage);
     if (_cache) CFRelease(_cache);
 }
 
@@ -129,21 +135,27 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     return !status;
 }
 
-- (void)draw:(CVPixelBufferRef)image received:(double)start {
+- (BOOL)draw:(CVPixelBufferRef)image received:(double)start {
     if (CVPixelBufferGetPlaneCount(image) != 2) {
         _failure = @"Expected NV12 output";
-        return;
+        return NO;
     }
     // Decode every dependency but never build an unbounded presentation queue.
-    if (dispatch_semaphore_wait(_slots, DISPATCH_TIME_NOW)) { _skipped++; return; }
+    BOOL video = start > 0;
+    if (dispatch_semaphore_wait(_slots, DISPATCH_TIME_NOW)) {
+        if (video) _skipped++;
+        return NO;
+    }
     double before = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
-    _waitTime += CACurrentMediaTime() - before;
-    _draws++;
+    if (video) {
+        _waitTime += CACurrentMediaTime() - before;
+        _draws++;
+    }
     if (!drawable) {
         dispatch_semaphore_signal(_slots);
-        _skipped++;
-        return;
+        if (video) _skipped++;
+        return NO;
     }
     CVMetalTextureRef y = plane(_cache, image, 0, MTLPixelFormatR8Unorm);
     CVMetalTextureRef uv = plane(_cache, image, 1, MTLPixelFormatRG8Unorm);
@@ -160,7 +172,7 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
         if (uv) CFRelease(uv);
         dispatch_semaphore_signal(_slots);
         _failure = @"Could not render the decoded texture";
-        return;
+        return NO;
     }
     double w = drawable.texture.width, h = drawable.texture.height;
     double iw = CVPixelBufferGetWidth(image), ih = CVPixelBufferGetHeight(image);
@@ -173,6 +185,16 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     uint32_t sd = matrix && CFEqual(matrix, kCVImageBufferYCbCrMatrix_ITU_R_601_4);
     if (matrix) CFRelease(matrix);
     [enc setFragmentBytes:&sd length:sizeof(sd) atIndex:0];
+    // Position and bitmap already use the source pixel grid. Applying the
+    // same viewport as the video handles Retina, DPI and letterboxing.
+    int32_t pointer[4] = {0};
+    if (_cursorTexture && _cursor.width && _cursor.screen_width == iw && _cursor.screen_height == ih) {
+        pointer[0] = _cursor.x;
+        pointer[1] = _cursor.y;
+        pointer[2] = _cursor.masked ? 2 : 1;
+    }
+    [enc setFragmentBytes:pointer length:sizeof(pointer) atIndex:1];
+    [enc setFragmentTexture:(_cursorTexture ?: CVMetalTextureGetTexture(y)) atIndex:2];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [enc endEncoding];
     CVPixelBufferRetain(image);
@@ -183,6 +205,11 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
         CVPixelBufferRelease(image);
         dispatch_semaphore_signal(slots);
     }];
+    if (!video) {
+        [buffer presentDrawable:drawable];
+        [buffer commit];
+        return YES;
+    }
     double submitted = CACurrentMediaTime();
     _submitted++;
     [drawable addPresentedHandler:^(id<MTLDrawable> displayed) {
@@ -202,6 +229,25 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     }];
     [buffer presentDrawable:drawable];
     [buffer commit];
+    return YES;
+}
+
+- (BOOL)updateCursor:(const PvCursor *)cursor {
+    _cursor = *cursor;
+    _cursor.bgra = NULL; // The FFI buffer is valid only during this callback.
+    if (!cursor->width) {
+        _cursorTexture = nil;
+    } else if (cursor->bgra) {
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+            width:cursor->width height:cursor->height mipmapped:NO];
+        desc.storageMode = MTLStorageModeShared;
+        desc.usage = MTLTextureUsageShaderRead;
+        // Never overwrite a texture that may still be in a submitted command buffer.
+        _cursorTexture = [_layer.device newTextureWithDescriptor:desc];
+        [_cursorTexture replaceRegion:MTLRegionMake2D(0, 0, cursor->width, cursor->height)
+            mipmapLevel:0 withBytes:cursor->bgra bytesPerRow:4 * cursor->width];
+    }
+    return !_lastImage || [self draw:_lastImage received:0];
 }
 
 - (BOOL)consume:(const uint8_t *)data length:(size_t)length flags:(uint8_t)flags frameID:(uint32_t)frameID {
@@ -246,6 +292,9 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
                 if (result || !image) return;
                 decoded = YES;
                 self->_decodeTime += CACurrentMediaTime() - start;
+                CVPixelBufferRetain(image);
+                if (self->_lastImage) CVPixelBufferRelease(self->_lastImage);
+                self->_lastImage = image;
                 [self draw:image received:start];
             });
         CFRelease(sample);
