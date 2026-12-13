@@ -49,6 +49,19 @@ async fn run(simulated: bool) -> Result<()> {
         let (ep, client) = result?;
         let host = remote?;
         if attempt == 3 {
+            let mut state = video::Depacketizer::default();
+            for id in [1, 3] {
+                host.send_video(&[1; 3000], id, 1).await?;
+                assert_eq!(client.recv_viewer_video(&mut state).await?.id, id);
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), host.recv_control())
+                    .await
+                    .is_err()
+            );
+            host.send_video(&[1; 3000], 5, 0).await?;
+            assert_eq!(client.recv_viewer_video(&mut state).await?.id, 5);
+            assert!(host.recv_control().await? == protocol::ControlMessage::RequestIDR);
             host.close();
             let error = client
                 .recv_video(&mut video::Depacketizer::default())

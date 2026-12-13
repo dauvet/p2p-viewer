@@ -51,6 +51,11 @@ pub struct Depacketizer {
 }
 
 impl Depacketizer {
+    /// A newer delta frame will signal a fresh gap if this IDR never completes.
+    pub(crate) fn current_is_idr(&self) -> bool {
+        self.flags & 1 != 0
+    }
+
     pub fn push(&mut self, packet: Bytes) -> Result<Update, InvalidPacket> {
         let (h, payload) = DatagramHeader::parse(packet)?;
         let count = usize::from(h.total_chunks);
@@ -95,6 +100,24 @@ impl Depacketizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn incomplete_recovery_rearms_refresh() {
+        for codec in [0u8, 2] {
+            let mut d = Depacketizer::default();
+            let packet = |id, flags: u8| {
+                packetize(&[9; 1200], id, codec | flags, 1100)
+                    .unwrap()
+                    .next()
+                    .unwrap()
+            };
+            d.push(packet(1, 0)).unwrap();
+            assert!(d.push(packet(3, 1)).unwrap().request_idr);
+            assert!(d.current_is_idr());
+            assert!(d.push(packet(4, 0)).unwrap().request_idr);
+            assert!(!d.current_is_idr());
+        }
+    }
+
     #[test]
     fn reorder_duplicate_and_loss() {
         let data = vec![8; 2377];

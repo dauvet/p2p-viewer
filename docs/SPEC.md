@@ -300,7 +300,17 @@ Lag-63 Pearson correlations of per-second counts of RTT >=20 ms were -0.020 (lon
 - [x] Confirm live Windows desktop on physical Mac with H.264 at 2560x1440 source resolution. One HUD sample showed 32.7 FPS, 2.50 ms decode and 27.00 ms callback-to-display. Sustained FPS remains unverified.
 - [x] Record M5 internal ProMotion H.264 pattern snapshots. With VSync on/off, Mac total was 24.67/17.75 ms and presentation was 22.37/15.52 ms at approximately 60 FPS. These individual HUD windows do not establish sustained latency or panel refresh.
 - [x] Compare VSync and display-link preference on the M5 internal ProMotion screen. The host encoded 7,198 H.264 1080p pattern frames in 120 s (59.98 FPS, 1.29 Mbps, zero sender drops). Native discovery resolved the Windows host.
-- [ ] Repeat with moving 1440p desktop content. Off/High is the provisional default on displays advertising at least 120 Hz.
+- [x] Repeat with 2560x1440 desktop capture. Off/High remains the provisional default for displays advertising at least 120 Hz. The 180 s run encoded 10,365 frames (57.58 FPS, 12.84 Mbps), including 351 IDRs. The sender dropped 97 frames and finished at 11 Mbps. Encode p50/p95/max was 6.465/12.501/89.558 ms.
+- [ ] Recheck 1440p after suppressing duplicate viewer IDR requests. Separate backlog drops from send timeouts. Partial sends are a subset of timeouts. IDR drops overlap both causes. A pending sender retry takes precedence over a simultaneous peer request.
+
+| Desktop mode | FPS shown | Mac p50 (ms) | Mac p95 (ms) |
+| --- | ---: | ---: | ---: |
+| On / Auto | 56.9 | 24.74 | 29.89 |
+| Off / Auto | 57.6 | 6.42 | 8.35 |
+| Off / High | 57.4 | 6.31 | 8.14 |
+| On / High | 58.0 | 25.01 | 29.50 |
+
+1080p pattern results from the earlier run
 
 | VSync / refresh | Presented in 12 s | Mac p50 (ms) | Mac p95 (ms) |
 | --- | ---: | ---: | ---: |

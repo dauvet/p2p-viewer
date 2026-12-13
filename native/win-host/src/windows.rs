@@ -317,6 +317,9 @@ async fn capture(
     let mut pressure = Pressure::default();
     let mut times = Vec::new();
     let (mut bytes, mut drops, mut keys) = (0usize, 0, 0);
+    let (mut backlog_drops, mut timeouts, mut partial, mut key_drops) = (0u64, 0u64, 0u64, 0u64);
+    let (mut retry_keys, mut requested_keys) = (0u64, 0u64);
+    let mut peak_backlog = 0;
     let mut rate = 25;
     let mut changed = Instant::now();
     let meter = Meter::start();
@@ -326,6 +329,7 @@ async fn capture(
     let mut slot = 0u64;
     let mut skipped = 0u64;
     let mut late = 0u64;
+    let mut retry = false;
     let mut idr = true;
     while start.elapsed() < Duration::from_secs(secs) {
         if session.as_ref().is_some_and(|s| s.disconnected()) {
@@ -355,7 +359,15 @@ async fn capture(
         };
         let flags = flags(data, hevc)?;
         ensure!(!idr || flags & 1 != 0, "AMF did not emit requested IDR");
+        if idr && !times.is_empty() {
+            if retry {
+                retry_keys += 1;
+            } else {
+                requested_keys += 1;
+            }
+        }
         idr = false;
+        retry = false;
         keys += usize::from(flags & 1);
         let id = times.len() as u32;
         times.push(us);
@@ -364,9 +376,12 @@ async fn capture(
             let free = s.video_space();
             let backlog = capacity.saturating_sub(free);
             let budget = rate as usize * 125000 / fps as usize;
+            peak_backlog = peak_backlog.max(backlog);
             let sent = if backlog > budget {
+                backlog_drops += 1;
                 false
             } else {
+                let before = queued;
                 match tokio::time::timeout(
                     period,
                     trial.send(s, data, base | id, flags, &mut queued),
@@ -378,12 +393,18 @@ async fn capture(
                         r?;
                         true
                     }
-                    Err(_) => false,
+                    Err(_) => {
+                        timeouts += 1;
+                        partial += u64::from(queued > before);
+                        false
+                    }
                 }
             };
             if !sent {
                 drops += 1;
+                key_drops += u64::from(flags & 1);
                 idr = true;
+                retry = true;
             }
             if trial.profile.stable_rate {
                 rate = pressure.update(rate, !sent, start.elapsed());
@@ -422,6 +443,12 @@ async fn capture(
         times[(n * 95).div_ceil(100) - 1] as f64 / 1000.,
         times[n - 1] as f64 / 1000.
     );
+    if session.is_some() {
+        println!("Sender drops by cause | backlog {backlog_drops} | timeout {timeouts} (partial {partial}) | IDR drops {key_drops} | peak backlog {peak_backlog} B");
+        println!(
+            "Forced IDR after startup | sender retry {retry_keys} | peer refresh {requested_keys}"
+        );
+    }
     let normalized =
         cpu.map(|v| v / std::thread::available_parallelism().map_or(1, usize::from) as f64);
     if let Some(ch) = channel {

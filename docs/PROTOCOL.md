@@ -71,7 +71,7 @@ A mouse request is a 20-byte MouseMove datagram with two signed big-endian i32 d
 
 For H.264 at 60 FPS, serve and test-stream pace IDR chunks in groups of 32 across a 6 ms window. A paired client may request one LK12 input connection using the binding from section 7. This is optional for video-only peers. The secondary handles synthetic wheel echoes only. RequestIDR remains on the primary before and after binding. No OS input is injected.
 
-The dedicated win-host sends video only after the standard successful pairing. No diagnostic opcode is required. Each ID identifies one encoded Annex B access unit. The first ID is zero. Sender drops consume an ID. IDR frames carry codec headers. Bit 0 marks H.264 NAL type 5 or HEVC type 19 or 20. Bit 1 selects HEVC. Receivers request refresh using control opcode 0x04. This mode has no audio, input injection or clipboard handling.
+The dedicated win-host sends video only after the standard successful pairing. No diagnostic opcode is required. Each ID identifies one encoded Annex B access unit. The first ID is zero. Sender drops consume an ID. IDR frames carry codec headers. Bit 0 marks H.264 NAL type 5 or HEVC type 19 or 20. Bit 1 selects HEVC. Receivers request refresh using control opcode 0x04. On a gap, the native viewer reuses an incoming IDR. If that IDR remains incomplete when a delta frame arrives or the decoder rejects it, the viewer requests a refresh. This mode has no audio, input injection or clipboard handling.
 
 ## 9. Paired real video diagnostics (RV21)
 

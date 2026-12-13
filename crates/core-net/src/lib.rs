@@ -209,11 +209,25 @@ impl Session {
 
     /// Only use on a session dedicated to video datagrams.
     pub async fn recv_video(&self, state: &mut video::Depacketizer) -> Result<video::Frame> {
+        self.receive_frame(state, false).await
+    }
+
+    /// The viewer can report a decoder failure, so let an arriving IDR repair
+    /// a gap before asking the encoder to produce another large access unit.
+    pub async fn recv_viewer_video(&self, state: &mut video::Depacketizer) -> Result<video::Frame> {
+        self.receive_frame(state, true).await
+    }
+
+    async fn receive_frame(
+        &self,
+        state: &mut video::Depacketizer,
+        reuse_idr: bool,
+    ) -> Result<video::Frame> {
         loop {
             let packet = self.conn.read_datagram().await?;
             ensure!(packet.len() <= self.limit, "oversized datagram");
             let update = state.push(packet)?;
-            if update.request_idr {
+            if update.request_idr && !(reuse_idr && state.current_is_idr()) {
                 self.request_idr().await?;
             }
             if let Some(frame) = update.frame {
