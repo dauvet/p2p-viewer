@@ -347,6 +347,8 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
 - [x] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
 - [x] Windows: Add relative motion to the scan code and absolute mouse implementation.
+- [x] Add [stable local signing and app-scoped Accessibility migration](../apple/P2PViewerMac/README.md#rebuilds-and-accessibility) to the Mac launcher.
+- [ ] Verify the user grant survives a changed build signed by the same identity on macOS.
 - [ ] Verify relative lock, both keymaps and opt-in shortcut forwarding on Mac hardware. Confirm pointer release after Escape and focus loss.
 - [x] Add optional [LocalService lifecycle control and a non-elevated interactive agent](../native/win-host/README.md#optional-managed-desktop-session). The agent terminates its managed session on lock, service stop or loss of the local console.
 - [ ] Verify installed service pause, resume, stop, user switching and lock termination on Windows. Validate standard desktop applications separately from elevated ones.

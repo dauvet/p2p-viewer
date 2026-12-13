@@ -19,6 +19,14 @@ For glass-to-glass testing, record both displays together with a high-speed came
 
 The native bridge runs QUIC and synchronous low-delay hardware decoding off the UI thread. CoreMedia releases each Rust-owned compressed buffer through the custom block source. Metal samples NV12 planes directly from the decoder surface. The default serve command remains view-only.
 
+## Rebuilds and Accessibility
+
+Use `bash scripts/run-mac.sh` for local launches. It first checks signing, asks running copies of com.dauvet.P2PViewerMac to quit, then forces any remaining viewer processes to terminate after two seconds. It refuses to rebuild if a copy remains. The existing `--build-only` path skips process management, Keychain selection, local re-signing, privacy resets and launch.
+
+With one valid Apple Development identity, the launcher automatically re-signs the built app and verifies it. For multiple identities, run `security find-identity -v -p codesigning` and choose a personal development certificate. Supply its 40-character hash once with `P2P_VIEWER_SIGN_IDENTITY=YOUR_HASH bash scripts/run-mac.sh`. The launcher remembers only that hash under `~/Library/Application Support/com.dauvet.P2PViewerMac/signing-identity`. To replace an expired identity, use the same override with a new hash. If no Apple Development identity is available on first use, the viewer can still run ad hoc, but a changed build may need fresh approval. Create an Apple Development certificate in Xcode Settings under Accounts or Apple Accounts, then Manage Certificates.
+
+On first migration from an existing ad hoc bundle to a verified identity the launcher attempts to reset only this viewer's Accessibility entry. Enable shortcut forwarding and click the keyboard button to request access. Approve the viewer in System Settings > Privacy & Security > Accessibility. Subsequent routine launches preserve the grant. macOS decides whether the current signature still satisfies the grant. Avoid switching between ad hoc and certificate-signed builds. Use `bash scripts/run-mac.sh --reset-accessibility` only to clear a stale entry intentionally, then approve the viewer again.
+
 ## Desktop control
 
 On a trusted LAN, start `.\target\release\win-host.exe control 60 h264 600` as the normal Windows user. Only this mode grants the paired viewer keyboard and pointer access. Use a random PIN for normal sessions. With P2P_VIEWER_TEST_PEER set, verify the displayed client address and type `allow` in the host console after pairing to authorize that single test session. Do not run the host elevated.

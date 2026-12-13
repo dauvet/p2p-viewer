@@ -1,4 +1,5 @@
 #import "Viewer.h"
+#import <ApplicationServices/ApplicationServices.h>
 #import "ScanCodes.h"
 #import "../Renderer/Decoder.h"
 #import "core_ffi.h"
@@ -345,7 +346,13 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
             self.tapSource = CFMachPortCreateRunLoopSource(NULL, self.shortcutTap, 0);
         if (!self.tapSource) {
             [self restoreDevices];
-            self.controlError = @"Allow Accessibility for P2P Viewer in System Settings or turn off shortcut forwarding.";
+            // Ask only after the user explicitly enables shortcut forwarding.
+            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+            if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options)) {
+                self.controlError = @"Allow P2P Viewer in Privacy & Security > Accessibility, then retry control.";
+            } else {
+                self.controlError = @"Shortcut capture failed. Turn off shortcut forwarding and retry control.";
+            }
             return NO;
         }
         CFRunLoopAddSource(CFRunLoopGetMain(), self.tapSource, kCFRunLoopCommonModes);

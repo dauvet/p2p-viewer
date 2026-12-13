@@ -11,4 +11,4 @@ PRODUCT_NAME = $(TARGET_NAME)
 CODE_SIGN_IDENTITY = -
 RUST_DIR = $(SRCROOT)/../../target
 HEADER_SEARCH_PATHS = "$(RUST_DIR)"
-OTHER_LDFLAGS = "$(RUST_DIR)/release/libcore_ffi.a" -framework AppKit -framework CoreFoundation -framework Security -framework SystemConfiguration -framework Network -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework Metal -framework VideoToolbox -liconv -lresolv -lz -lc++
+OTHER_LDFLAGS = "$(RUST_DIR)/release/libcore_ffi.a" -framework AppKit -framework ApplicationServices -framework CoreFoundation -framework Security -framework SystemConfiguration -framework Network -framework CoreMedia -framework CoreVideo -framework QuartzCore -framework Metal -framework VideoToolbox -liconv -lresolv -lz -lc++

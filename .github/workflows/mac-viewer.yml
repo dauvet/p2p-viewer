@@ -2,7 +2,7 @@ name: macOS viewer
 on:
   push:
     branches: [main]
-    paths: ['apple/**', 'scripts/*mac*.sh', 'crates/**', 'Cargo.*', '.github/workflows/mac-viewer.yml']
+    paths: ['apple/**', 'scripts/*mac*.sh', 'scripts/stop-mac.swift', 'crates/**', 'Cargo.*', '.github/workflows/mac-viewer.yml']
 permissions:
   contents: read
 jobs:
@@ -12,6 +12,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: cc -std=c11 -Wall -Werror apple/Tests/SessionMetrics.c -o "$RUNNER_TEMP/metrics" && "$RUNNER_TEMP/metrics"
+      - run: xcrun swiftc -typecheck scripts/stop-mac.swift
+      - run: bash scripts/test-run-mac.sh
       - run: bash scripts/run-mac.sh --build-only
       - run: xcrun -sdk macosx metal -c apple/P2PViewerMac/Renderer/Video.metal -o target/Video.air
       - run: cargo test --locked -p core-ffi
