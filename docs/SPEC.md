@@ -351,6 +351,7 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [x] Add opt-in host input logs for lease mode, received actions, SendInput results, skipped input and pending releases. No key values or coordinates are recorded.
 - [ ] Verify the fullscreen transition on the physical Windows desktop and Mac. The automated environment denied desktop duplication (0x80070005), so live recovery is still unverified.
 - [x] Discard unsent input on focus loss, restore local devices when the application resigns active, and terminate a silent control link after three seconds without QUIC ACK progress. Add tests for queue saturation, link loss, viewport edges and shortcut pairing.
+- [x] Add optional bounded same-IP PIN re-pairing after standalone control lease expiry and input cleanup. See [Wi-Fi recovery checks](PHASE4.md#re-pair-after-wi-fi-loss).
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
 - [x] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
 - [x] Windows: Add relative motion to the scan code and absolute mouse implementation.

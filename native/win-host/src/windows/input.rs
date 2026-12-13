@@ -144,6 +144,7 @@ struct Desktop {
     held: Vec<Press>,
     screen: HwStats,
     paused: bool,
+    lease_expired: bool,
     mouse: Mouse,
     metric: fn(i32) -> i32,
     blocked_until: [Option<Instant>; 4],
@@ -378,6 +379,10 @@ impl Gate {
         let [motion, buttons, keys, wheel] = stats.events;
         format!("INPUT +{:.1}s mode={mode} leases={} releases={} paused={paused} blocked={blocked} held={held} move={motion} button={buttons} key={keys} wheel={wheel} win32={:?} refused=0x{:x} cooling=0x{cooling:x} pending={pending} positionDenied={} positionSkipped={} cleanupDenied={} errors={:?}", elapsed.as_secs_f64(), stats.leases, stats.releases, stats.error,mask & 15,stats.positioning,stats.positioning_skips,stats.cleanup_failures,stats.failures)
     }
+    pub(super) fn can_pair_again(&self) -> bool {
+        let d = self.lock();
+        d.lease_expired && d.paused && d.held.is_empty() && d.pending.is_empty()
+    }
     pub(super) fn pause(&self) -> Result<()> {
         let mut desktop = self.lock();
         desktop.paused = true;
@@ -440,6 +445,7 @@ pub(super) fn start(s: Arc<Session>, screen: HwStats) -> Gate {
         held: vec![],
         screen,
         paused: false,
+        lease_expired: false,
         mouse,
         metric: |id| unsafe { GetSystemMetrics(id) },
         blocked_until: [None; 4],
@@ -499,7 +505,9 @@ pub(super) fn start(s: Arc<Session>, screen: HwStats) -> Gate {
             log.line(&format!("INPUT stop={reason}"));
         }
         drop(log);
-        let _ = input.pause();
+        if input.pause().is_ok() && reason == "lease expired" {
+            input.lock().lease_expired = true;
+        }
         s.close();
     });
     gate
@@ -657,6 +665,7 @@ fn fake_desktop() -> Desktop {
         held: vec![],
         pending: vec![],
         paused: false,
+        lease_expired: false,
         stats: Default::default(),
         blocked_until: [None; 4],
         status: None,
@@ -766,4 +775,19 @@ fn virtual_screen_with_negative_origin() {
     assert_eq!(axis(0, -1920, 0, -1920, 4480).unwrap(), 7);
     assert_eq!(axis(65535, 0, 2560, -1920, 4480).unwrap(), 65528);
     assert!(axis(0, 0, 2560, 0, 1920).is_err());
+}
+
+#[test]
+fn pairing_requires_expiry_and_complete_cleanup() {
+    let gate = Gate(Arc::new(Mutex::new(fake_desktop())));
+    gate.pause().unwrap();
+    assert!(!gate.can_pair_again());
+    gate.lock().lease_expired = true;
+    assert!(gate.can_pair_again());
+    gate.lock().pending.push(Press::Key(42));
+    assert!(!gate.can_pair_again());
+    gate.lock().pending.clear();
+    gate.lock().held.push(Press::Key(42));
+    assert!(!gate.can_pair_again());
+    gate.lock().held.clear();
 }

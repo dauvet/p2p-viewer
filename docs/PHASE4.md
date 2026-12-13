@@ -20,6 +20,18 @@ The Mac viewer controls the currently signed-in Windows user's normal desktop. L
 | Open Task Manager normally and compare with Notepad | Check ordinary input separately. Elevated processes may refuse input. Complete UAC or unlock locally before restarting and pairing. |
 | Rebuild twice with a changed binary and the same Apple Development signing identity | Verify Accessibility remains granted. Ad hoc builds may prompt again. |
 
+## Re-pair after Wi-Fi loss
+
+Standalone control normally exits when the session ends. For the interruption check, start
+`win-host.exe control 60 h264 600 45321 --relisten`. With control active, disable Wi-Fi
+for ten seconds. After lease expiry and successful input cleanup, look for
+`Waiting up to` in the Windows console. Restore Wi-Fi on the same Mac IP, connect
+again, verify the host and submit the PIN within the window. Enable control manually
+and check typing in Notepad. Repeat twice. The original 600-second budget includes
+the wait and each new pairing has at most 60 seconds. The existing test peer
+restriction still applies. Pairing failure, normal disconnect, Ctrl+C, console
+revocation or expiry of the window ends the run. Managed agents remain single-session.
+
 ## Managed session
 
 Use the [LocalService setup](../native/win-host/README.md#optional-managed-desktop-session). Run `win-host.exe doctor agent` and start `win-host.exe agent 60 h264 600` as the console user. For each scenario start a fresh paired agent. Pause then continue the service, stop then start it, lock then unlock Windows, and switch Windows users. Verify the old session ends and never silently resumes. Repeat while the host is waiting for pairing. CI checks service transitions in isolation. Physical user switching and protected prompts need confirmation on a real machine.

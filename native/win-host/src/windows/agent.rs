@@ -269,6 +269,15 @@ impl Binding {
         *state = State::Connected(Arc::downgrade(session));
         Ok(())
     }
+    pub(super) fn detach(&self) -> Result<()> {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        ensure!(
+            matches!(*state, State::Connected(_)),
+            "console no longer available"
+        );
+        *state = State::Waiting;
+        Ok(())
+    }
     fn revoke(&self) {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let State::Connected(peer) = std::mem::replace(&mut *state, State::Revoked) {
@@ -421,4 +430,13 @@ fn revocation_before_pairing_is_terminal() {
     binding.revoke();
     binding.revoke();
     assert!(matches!(*binding.0.lock().unwrap(), State::Revoked));
+}
+
+#[test]
+fn rearming_cannot_undo_console_revocation() {
+    let binding = Binding(Mutex::new(State::Connected(Weak::new())));
+    binding.detach().unwrap();
+    assert!(binding.detach().is_err());
+    binding.revoke();
+    assert!(binding.detach().is_err());
 }

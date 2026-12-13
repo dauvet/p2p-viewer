@@ -334,6 +334,7 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
             | "isolate-pattern"
     ) {
         println!("win-host doctor [agent]");
+        println!("win-host control 60 h264 600 45321 --relisten");
         println!("win-host isolate|isolate-pattern [seconds_per_phase=300] [port=45321]");
         println!("win-host verify|verify-pattern [seconds_per_case=300] [port=45321]");
         println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
@@ -377,6 +378,11 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
         .next()
         .unwrap_or_else(|| "45321".into())
         .parse::<u16>()?;
+    let relisten = match args.next().as_deref() {
+        None => false,
+        Some("--relisten") if mode == "control" => true,
+        _ => bail!("only standalone control supports --relisten after the port"),
+    };
     ensure!(
         matches!(fps, 60 | 120) && (1..=3600).contains(&secs) && args.next().is_none(),
         "expected 60 or 120 FPS and 1..3600 seconds"
@@ -400,7 +406,9 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
         _ => Source::Desktop,
     };
     if matches!(mode.as_str(), "bench" | "pattern" | "pattern1440") {
-        return capture(None, fps, hevc, secs, source, None, &AtomicBool::new(true)).await;
+        return capture(None, fps, hevc, secs, source, None, &AtomicBool::new(true))
+            .await
+            .map(|_| ());
     }
     let test_peer = std::env::var_os("P2P_VIEWER_TEST_PEER")
         .map(|value| value.to_string_lossy().parse::<std::net::Ipv4Addr>())
@@ -445,120 +453,167 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
     if mode == "control" && test_peer.is_some() {
         eprintln!("TEST ONLY | pairing grants immediate desktop control without console confirmation. Verify the peer IP now.");
     }
-    let c = loop {
-        let incoming = ep.accept().await.context("endpoint closed")?;
-        if test_peer.is_some_and(|ip| incoming.remote_address().ip() != ip) {
-            incoming.refuse();
-            continue;
-        }
-        break incoming.await?;
-    };
-    let addr = c.remote_address();
-    let session = Arc::new(if let Some(peer) = test_peer {
-        core_net::accept_test_peer(c, peer, |_| println!("{addr} | TEST PIN 1 (60s)")).await?
-    } else {
-        core_net::accept(c, |pin| {
-            println!(
-                "{addr} | PIN {} (one use, 60s)",
-                String::from_utf8_lossy(&pin)
-            )
-        })
-        .await?
-    });
-    if let Some(binding) = binding {
-        binding.attach(&session)?;
-        tokio::task::yield_now().await;
-    }
-    if mode == "agent" && test_peer.is_some() {
-        println!("TEST PIN. Type allow on Windows to grant {addr} control of this desktop.");
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        std::thread::spawn(move || {
-            let mut answer = String::new();
-            let _ = tx.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
-        });
-        let answer = tokio::time::timeout(Duration::from_secs(60), rx)
-            .await
-            .context("approval expired")?
-            .context("approval prompt closed")?
-            .context("cannot read host approval")?;
-        ensure!(
-            answer.trim() == "allow" && !session.disconnected(),
-            "control denied"
-        );
-    }
-    println!("Sharing {label} with {addr}. Ctrl+C to stop.");
-    let result = async {
-        let mut channel = if tune {
-            Some(Host::tune(&session, &ep, secs, mode.ends_with("-pattern"), suite).await?)
-        } else if live {
-            Some(Host::accept(&session, secs, mode == "live-pattern").await?)
-        } else {
-            None
-        };
-        let refresh = Arc::new(AtomicBool::new(true));
-        let request = refresh.clone();
-        let s = session.clone();
-        let endpoint = ep.clone();
-        tokio::spawn(async move {
-            if !live {
-                let _ = core_net::live::stream_control(&s, &endpoint, &request).await;
+    let pair = |previous: Option<std::net::IpAddr>| {
+        let ep = &ep;
+        async move {
+            let c = loop {
+                let incoming = ep.accept().await.context("endpoint closed")?;
+                let ip = incoming.remote_address().ip();
+                if previous.is_some_and(|peer| peer != ip)
+                    || test_peer.is_some_and(|peer| peer != ip)
+                {
+                    incoming.refuse();
+                    continue;
+                }
+                break incoming.await?;
+            };
+            let addr = c.remote_address();
+            let session = Arc::new(if let Some(peer) = test_peer {
+                core_net::accept_test_peer(c, peer, |_| println!("{addr} | TEST PIN 1 (60s)"))
+                    .await?
             } else {
-                while let Ok(protocol::ControlMessage::RequestIDR) = s.recv_control().await {
-                    request.store(true, Ordering::Relaxed);
+                core_net::accept(c, |pin| {
+                    println!(
+                        "{addr} | PIN {} (one use, 60s)",
+                        String::from_utf8_lossy(&pin)
+                    )
+                })
+                .await?
+            });
+            Ok::<_, anyhow::Error>((session, addr))
+        }
+    };
+    let mut retry: Option<(Instant, std::net::IpAddr)> = None;
+    loop {
+        let (session, addr) = if let Some((end, previous)) = retry {
+            let wait = Duration::from_secs(60).min(end.saturating_duration_since(Instant::now()));
+            println!("Control lease expired. Waiting up to {}s for fresh PIN pairing on UDP {port}. Ctrl+C to stop.",wait.as_secs());
+            tokio::select! {
+                biased;
+                _ = tokio::signal::ctrl_c() => return Ok(()),
+                result = tokio::time::timeout(wait, pair(Some(previous))) => match result {
+                    Ok(result) => result?,
+                    Err(_) => { println!("Pairing window closed."); return Ok(()); }
                 }
             }
-            s.close();
-        });
-        if let Some(ch) = &channel {
-            ch.trial.gate.spawn(session.clone());
-        }
-        if tune {
-            let ch = channel.as_mut().context("missing RV22 session")?;
-            for (position, &index) in suite.indices().iter().enumerate() {
-                println!(
-                    "Trial {} of {} | {}",
-                    position + 1,
-                    suite.indices().len(),
-                    CASES[index].name
-                );
-                let idle = suite.idle(index, secs);
-                println!("Waiting {idle:?} for input probes without desktop capture.");
-                ch.begin(index, idle).await?;
-                capture(Some(&session), fps, false, secs, source, Some(ch), &refresh).await?;
-            }
         } else {
-            capture(
-                Some(&session),
-                fps,
-                hevc,
-                secs,
-                source,
-                channel.as_mut(),
-                &refresh,
-            )
-            .await?;
-            if live {
-                capture(
+            pair(None).await?
+        };
+        let secs = retry.map_or(secs, |(end, _)| {
+            end.saturating_duration_since(Instant::now()).as_secs()
+        });
+        if secs == 0 {
+            session.close();
+            return Ok(());
+        }
+        let deadline = retry.map_or_else(
+            || Instant::now() + Duration::from_secs(secs),
+            |(end, _)| end,
+        );
+        if let Some(binding) = binding {
+            binding.attach(&session)?;
+            tokio::task::yield_now().await;
+        }
+        if mode == "agent" && test_peer.is_some() {
+            println!("TEST PIN. Type allow on Windows to grant {addr} control of this desktop.");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || {
+                let mut answer = String::new();
+                let _ = tx.send(std::io::stdin().read_line(&mut answer).map(|_| answer));
+            });
+            let answer = tokio::time::timeout(Duration::from_secs(60), rx)
+                .await
+                .context("approval expired")?
+                .context("approval prompt closed")?
+                .context("cannot read host approval")?;
+            ensure!(
+                answer.trim() == "allow" && !session.disconnected(),
+                "control denied"
+            );
+        }
+        println!("Sharing {label} with {addr}. Ctrl+C to stop.");
+        let result = async {
+            let mut channel = if tune {
+                Some(Host::tune(&session, &ep, secs, mode.ends_with("-pattern"), suite).await?)
+            } else if live {
+                Some(Host::accept(&session, secs, mode == "live-pattern").await?)
+            } else {
+                None
+            };
+            let refresh = Arc::new(AtomicBool::new(true));
+            let request = refresh.clone();
+            let s = session.clone();
+            let endpoint = ep.clone();
+            tokio::spawn(async move {
+                if !live {
+                    let _ = core_net::live::stream_control(&s, &endpoint, &request).await;
+                } else {
+                    while let Ok(protocol::ControlMessage::RequestIDR) = s.recv_control().await {
+                        request.store(true, Ordering::Relaxed);
+                    }
+                }
+                s.close();
+            });
+            let mut end = CaptureEnd::Finished;
+            if let Some(ch) = &channel {
+                ch.trial.gate.spawn(session.clone());
+            }
+            if tune {
+                let ch = channel.as_mut().context("missing RV22 session")?;
+                for (position, &index) in suite.indices().iter().enumerate() {
+                    println!(
+                        "Trial {} of {} | {}",
+                        position + 1,
+                        suite.indices().len(),
+                        CASES[index].name
+                    );
+                    let idle = suite.idle(index, secs);
+                    println!("Waiting {idle:?} for input probes without desktop capture.");
+                    ch.begin(index, idle).await?;
+                    capture(Some(&session), fps, false, secs, source, Some(ch), &refresh).await?;
+                }
+            } else {
+                end = capture(
                     Some(&session),
                     fps,
-                    true,
+                    hevc,
                     secs,
                     source,
                     channel.as_mut(),
                     &refresh,
                 )
                 .await?;
+                if live {
+                    capture(
+                        Some(&session),
+                        fps,
+                        true,
+                        secs,
+                        source,
+                        channel.as_mut(),
+                        &refresh,
+                    )
+                    .await?;
+                }
             }
+            if let Some(ch) = channel {
+                ch.complete().await?;
+            }
+            Ok(end)
         }
-        if let Some(ch) = channel {
-            ch.complete().await?;
+        .await;
+        session.close();
+        if relisten
+            && matches!(result, Ok(CaptureEnd::LeaseExpired))
+            && deadline.saturating_duration_since(Instant::now()).as_secs() > 0
+        {
+            binding.context("missing console supervisor")?.detach()?;
+            retry = Some((deadline, addr.ip()));
+            continue;
         }
-        Ok(())
+        ep.wait_idle().await;
+        return result.map(|_| ());
     }
-    .await;
-    session.close();
-    ep.wait_idle().await;
-    result
 }
 
 #[derive(Default)]
@@ -768,6 +823,11 @@ fn compare_recheck_timing() {
     }
 }
 
+enum CaptureEnd {
+    Finished,
+    LeaseExpired,
+}
+
 async fn capture(
     session: Option<&Arc<Session>>,
     fps: u32,
@@ -776,7 +836,7 @@ async fn capture(
     source: Source,
     mut channel: Option<&mut Host>,
     refresh: &AtomicBool,
-) -> Result<()> {
+) -> Result<CaptureEnd> {
     // Keep diagnostic suites and other requested modes on their own GOP policies.
     let viewer_avc = channel.is_none() && session.is_some() && !hevc && fps == 60;
     let adaptive = channel
@@ -1106,7 +1166,11 @@ async fn capture(
             cpu / std::thread::available_parallelism()?.get() as f64
         );
     }
-    Ok(())
+    Ok(if input.as_ref().is_some_and(input::Gate::can_pair_again) {
+        CaptureEnd::LeaseExpired
+    } else {
+        CaptureEnd::Finished
+    })
 }
 
 #[cfg(test)]
