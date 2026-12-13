@@ -105,6 +105,10 @@ impl Desktop {
     fn apply(&mut self, a: Action) -> Result<()> {
         let (p, down) = match a {
             Action::Move(x, y) => return self.position(x, y),
+            Action::Delta(dx, dy) => return mouse(MOUSEEVENTF_MOVE, dx.into(), dy.into(), 0),
+            Action::Event(InputEvent::MouseButton { button, down }) => {
+                (Press::Button(button), down)
+            }
             Action::Button(b, d, x, y) => {
                 self.position(x, y)?;
                 (Press::Button(b), d)

@@ -6,6 +6,14 @@ int main(void) {
     assert(pv_scan(0) == 0x1e && pv_scan(55) == 0x1d);
     assert(pv_scan(123) == 0xe04b && pv_scan(117) == 0xe053);
     assert(!pv_scan(53) && !pv_scan(65535));
+    assert(pv_mapped_scan(55, 0) == 29 && pv_mapped_scan(55, 1) == 0xe05b);
+    assert(pv_mapped_scan(62, 1) == 0xe01d && pv_mapped_scan(8, 1) == 46);
+    assert(pv_scroll(1, 0) == 120 && pv_scroll(-0.5, 1) == -2);
+    assert(pv_scroll(1e100, 0) == 12000 && pv_scroll(NAN, 1) == 0);
+    double remainder = 0;
+    assert(pv_motion(0, -0.5, &remainder) == 0);
+    assert(pv_motion(0, -0.5, &remainder) == 65535);
+    assert(pv_motion(65535, 2, &remainder) == 1);
     PVSessionMetrics s = {0};
     pv_record(&s, 1, 0);
     pv_record(&s, 1, NAN);

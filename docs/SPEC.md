@@ -340,9 +340,11 @@ The measurements start at the Mac compressed-frame callback. They exclude host a
 Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner decision. They remain unverified.
 
 - [x] Phase 4.1 implementation: opt-in control in the focused Mac window, physical key mapping, absolute pointer, drag, three buttons and vertical wheel. Paired Windows control uses the active user desktop and tracks held input. See [usage](../apple/P2PViewerMac/README.md#desktop-control).
+- [x] Owner confirmed Phase 4.1 basic live control on the Mac and Windows pair. Specific failure cases remain separate.
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
-- [ ] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
-- [ ] Windows: Add relative motion to the scan code and absolute mouse implementation.
+- [x] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
+- [x] Windows: Add relative motion to the scan code and absolute mouse implementation.
+- [ ] Verify relative lock, both keymaps and opt-in shortcut forwarding on Mac hardware. Confirm pointer release after Escape and focus loss.
 - [ ] Windows: Split into `HostService` (`SYSTEM`) + `HostAgent` (`OpenInputDesktop` / `SetThreadDesktop`) to control UAC & Lock Screen.
 - **DoD:** Seamless control across desktop, Task Manager, UAC prompts, and Lock Screen.
 

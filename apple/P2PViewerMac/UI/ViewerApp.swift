@@ -26,7 +26,10 @@ private struct ViewerScreen: View {
     @State private var viewer: PVViewer?
     @State private var playing = false
     @State private var controlling = false
-    @State private var controlUnavailable = false
+    @State private var controlError = ""
+    @AppStorage("relativeMouse") private var relativeMouse = false
+    @AppStorage("windowsKeys") private var windowsKeys = false
+    @AppStorage("forwardShortcuts") private var forwardShortcuts = false
     @State private var fingerprint = ""
     @State private var verified = false
     @State private var pin = ""
@@ -50,7 +53,7 @@ private struct ViewerScreen: View {
             }
             if playing && controlling {
                 VStack {
-                    Text("Controlling Windows  ·  Esc to release")
+                    Text("\(relativeMouse ? "Pointer locked" : "Controlling Windows")  ·  Esc to release")
                         .padding(8).background(.black.opacity(0.8), in: Capsule())
                     Spacer()
                 }.padding().allowsHitTesting(false)
@@ -65,11 +68,25 @@ private struct ViewerScreen: View {
                         Spacer()
                         Button {
                             guard let viewer else { return }
+                            viewer.relativeMouse = relativeMouse
+                            viewer.windowsKeys = windowsKeys
+                            viewer.forwardShortcuts = forwardShortcuts
                             controlling = viewer.beginControl { controlling = false }
-                            controlUnavailable = !controlling
+                            controlError = controlling ? "" : viewer.controlError
                         } label: {
                             Image(systemName: "keyboard")
                         }.disabled(trial != nil).help("Control Windows · Esc to release")
+                        Menu {
+                            Toggle("Lock pointer (relative)", isOn: $relativeMouse)
+                            Picker("Key mapping", selection: $windowsKeys) {
+                                Text("Mac (Command = Ctrl)").tag(false)
+                                Text("Windows (Command = Win)").tag(true)
+                            }
+                            Divider()
+                            Toggle("Forward Command + Tab, Space, grave", isOn: $forwardShortcuts)
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                        }.fixedSize().disabled(trial != nil).help("Control settings")
                         Button(trial == nil ? "Compare" : "Stop test") {
                             if trial != nil { trial?.cancel() } else { compare() }
                         }.keyboardShortcut("b")
@@ -88,8 +105,8 @@ private struct ViewerScreen: View {
                         }.help("Full screen")
                         Button("Disconnect") { disconnect() }.keyboardShortcut("d")
                     }
-                    if controlUnavailable {
-                        Text("Control unavailable. Use win-host control, wait for video and release modifier keys.")
+                    if !controlError.isEmpty {
+                        Text(controlError)
                             .padding(8).background(.black.opacity(0.85))
                     }
                     if !report.isEmpty {
@@ -291,7 +308,7 @@ private struct ViewerScreen: View {
         if playing, let viewer { summary = viewer.sessionSummary }
         viewer?.stop()
         controlling = false
-        controlUnavailable = false
+        controlError = ""
         viewer = nil
         playing = false
         fingerprint = ""

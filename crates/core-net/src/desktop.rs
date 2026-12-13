@@ -9,6 +9,11 @@ const OFFER: &[u8] = b"RC04";
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Move(u16, u16),
+    // Wrapping totals on the wire. Only Delta reaches the OS.
+    Relative(u16, u16),
+    Delta(i16, i16),
+    RelativeButton(u8, bool, u16, u16),
+    RelativeLease(u16, u16),
     Button(u8, bool, u16, u16),
     Event(InputEvent),
     Release,
@@ -25,13 +30,32 @@ impl Action {
                 v.extend(y.to_be_bytes());
                 v
             }
+            Self::RelativeButton(button, down, x, y) => vec![if down { 9 } else { 10 }, button]
+                .into_iter()
+                .chain(x.to_be_bytes())
+                .chain(y.to_be_bytes())
+                .collect(),
+            Self::RelativeLease(x, y) => [8]
+                .into_iter()
+                .chain(x.to_be_bytes())
+                .chain(y.to_be_bytes())
+                .collect(),
             Self::Release => vec![6],
             Self::Heartbeat => vec![7],
-            Self::Move(..) => unreachable!(),
+            Self::Move(..) | Self::Relative(..) | Self::Delta(..) => unreachable!(),
         }
     }
     fn decode(data: &[u8]) -> Result<Self> {
         Ok(match data {
+            [8, a, b, c, d] => {
+                Self::RelativeLease(u16::from_be_bytes([*a, *b]), u16::from_be_bytes([*c, *d]))
+            }
+            [op @ (9 | 10), b @ 1..=3, a, c, d, e] => Self::RelativeButton(
+                *b,
+                *op == 9,
+                u16::from_be_bytes([*a, *c]),
+                u16::from_be_bytes([*d, *e]),
+            ),
             [6] => Self::Release,
             [7] => Self::Heartbeat,
             [op @ (3 | 4), b @ 1..=3, a, c, d, e] => Self::Button(
@@ -52,6 +76,29 @@ impl Action {
     }
 }
 
+#[derive(Default)]
+struct Pointer {
+    latest: u32,
+    totals: Option<(u16, u16)>,
+}
+impl Pointer {
+    fn update(&mut self, seq: u32, x: u16, y: u16) -> Option<Action> {
+        if seq <= self.latest {
+            return None;
+        }
+        self.latest = seq;
+        match self.totals {
+            None => Some(Action::Move(x, y)),
+            Some((a, b)) => {
+                self.totals = Some((x, y));
+                let dx = x.wrapping_sub(a) as i16;
+                let dy = y.wrapping_sub(b) as i16;
+                (dx != 0 || dy != 0).then_some(Action::Delta(dx, dy))
+            }
+        }
+    }
+}
+
 impl Session {
     async fn uni(&self, data: &[u8]) -> Result<()> {
         let mut tx = self.conn.open_uni().await?;
@@ -66,14 +113,28 @@ impl Session {
         );
         Ok(())
     }
+    pub async fn wait_for_relative(&self) -> Result<()> {
+        ensure!(
+            self.conn.accept_uni().await?.read_to_end(4).await? == b"RM01",
+            "missing RM01"
+        );
+        Ok(())
+    }
     pub async fn desktop_send(&self, seq: u32, action: Action) -> Result<()> {
-        if let Action::Move(x, y) = action {
+        if let Action::Move(x, y) | Action::Relative(x, y) = action {
             let h = DatagramHeader {
                 kind: Kind::MouseMove,
                 ..DatagramHeader::ping(seq)
             };
-            self.conn
-                .send_datagram(h.encode(&[x.to_be_bytes(), y.to_be_bytes()].concat())?)?;
+            let [a, b] = x.to_be_bytes();
+            let [c, d] = y.to_be_bytes();
+            let payload = [a, b, c, d, 1];
+            let len = if matches!(action, Action::Relative(..)) {
+                5
+            } else {
+                4
+            };
+            self.conn.send_datagram(h.encode(&payload[..len])?)?;
         } else {
             let mut bytes = seq.to_be_bytes().to_vec();
             bytes.extend(action.encode());
@@ -84,7 +145,8 @@ impl Session {
 
     pub async fn desktop_host(&self, mut apply: impl FnMut(Action) -> Result<()>) -> Result<()> {
         self.uni(OFFER).await?;
-        let mut latest = 0;
+        self.uni(b"RM01").await?;
+        let mut pointer = Pointer::default();
         let mut active = false;
         let mut deadline = Instant::now();
         loop {
@@ -105,10 +167,11 @@ impl Session {
                     data=&mut receive=>break data?,
                     packet=self.conn.read_datagram()=>{
                         let (h,b)=DatagramHeader::parse(packet?)?;
-                        ensure!(h.kind==Kind::MouseMove && b.len()==4,"invalid pointer");
-                        if active && !self.disconnected() && h.frame_id>latest {
-                            latest=h.frame_id;
-                            apply(Action::Move(u16::from_be_bytes([b[0],b[1]]),u16::from_be_bytes([b[2],b[3]])))?;
+                        ensure!(h.kind==Kind::MouseMove && (b.len()==4 || (b.len()==5 && b[4]==1)),"invalid pointer");
+                        if active && !self.disconnected() && (b.len()==5)==pointer.totals.is_some() {
+                            if let Some(motion)=pointer.update(h.frame_id,u16::from_be_bytes([b[0],b[1]]),u16::from_be_bytes([b[2],b[3]])){
+                                apply(motion)?;
+                            }
                         }
                     }
                 }
@@ -119,11 +182,40 @@ impl Session {
             let action = Action::decode(&data[4..])?;
             match action {
                 Action::Heartbeat => {
+                    ensure!(
+                        !active || pointer.totals.is_none(),
+                        "mode change requires release"
+                    );
                     if !active {
-                        latest = seq;
+                        pointer = Pointer {
+                            latest: seq,
+                            totals: None,
+                        };
                     }
                     active = true;
                     deadline = Instant::now() + Duration::from_secs(2);
+                }
+                Action::RelativeLease(x, y) => {
+                    if !active {
+                        pointer = Pointer {
+                            latest: seq,
+                            totals: Some((x, y)),
+                        };
+                    } else {
+                        ensure!(pointer.totals.is_some(), "mode change requires release");
+                        if let Some(delta) = pointer.update(seq, x, y) {
+                            apply(delta)?;
+                        }
+                    }
+                    active = true;
+                    deadline = Instant::now() + Duration::from_secs(2);
+                }
+                Action::RelativeButton(b, down, x, y) => {
+                    ensure!(active && pointer.totals.is_some(), "relative mode required");
+                    if let Some(delta) = pointer.update(seq, x, y) {
+                        apply(delta)?;
+                    }
+                    apply(Action::Event(InputEvent::MouseButton { button: b, down }))?;
                 }
                 Action::Release => {
                     active = false;
@@ -131,7 +223,10 @@ impl Session {
                 }
                 _ => {
                     ensure!(active, "control disabled");
-                    latest = latest.max(seq);
+                    if matches!(action, Action::Button(..)) {
+                        ensure!(pointer.totals.is_none(), "absolute mode required");
+                        pointer.latest = pointer.latest.max(seq);
+                    }
                     apply(action)?;
                 }
             }

@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 pub struct PvInput {
     ready: Arc<AtomicBool>,
+    relative: Arc<AtomicBool>,
     tx: mpsc::Sender<Action>,
     rx: Mutex<Option<mpsc::Receiver<Action>>>,
 }
@@ -26,6 +27,7 @@ pub extern "C" fn pv_input_new() -> *mut PvInput {
     let (tx, rx) = mpsc::channel(128);
     Box::into_raw(Box::new(PvInput {
         ready: Arc::default(),
+        relative: Arc::default(),
         tx,
         rx: Mutex::new(Some(rx)),
     }))
@@ -68,11 +70,16 @@ pub unsafe extern "C" fn pv_input_send(
         }),
         6 => Action::Release,
         7 => Action::Heartbeat,
+        8 if port.relative.load(Ordering::Acquire) => Action::RelativeLease(x, y),
+        9 | 10 if port.relative.load(Ordering::Acquire) => {
+            Action::RelativeButton(value as u8, op == 9, x, y)
+        }
+        11 if port.relative.load(Ordering::Acquire) => Action::Relative(x, y),
         _ => return false,
     };
     match port.tx.try_send(a) {
         Ok(()) => true,
-        Err(mpsc::error::TrySendError::Full(Action::Move(..))) => true,
+        Err(mpsc::error::TrySendError::Full(Action::Move(..) | Action::Relative(..))) => true,
         Err(_) => {
             port.ready.store(false, Ordering::Release);
             false
@@ -89,11 +96,18 @@ impl PvInput {
             .take()
             .context("input already used")?;
         let ready = self.ready.clone();
+        let relative = self.relative.clone();
         tokio::spawn(async move {
             if s.wait_for_control().await.is_err() {
                 return;
             }
             ready.store(true, Ordering::Release);
+            let peer = s.clone();
+            tokio::spawn(async move {
+                if peer.wait_for_relative().await.is_ok() {
+                    relative.store(true, Ordering::Release);
+                }
+            });
             for seq in 1..u32::MAX {
                 let Some(a) = rx.recv().await else { break };
                 if !ready.load(Ordering::Acquire) || s.desktop_send(seq, a).await.is_err() {

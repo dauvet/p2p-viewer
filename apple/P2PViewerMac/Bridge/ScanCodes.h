@@ -23,3 +23,32 @@ static inline uint16_t pv_scan(uint16_t code) {
     };
     return code < 128 ? map[code] : 0;
 }
+
+#include <math.h>
+
+static inline uint16_t pv_mapped_scan(uint16_t code, int windows) {
+    if (windows) {
+        switch (code) {
+            case 54: return 0xe05c;
+            case 55: return 0xe05b;
+            case 59: return 0x1d;
+            case 62: return 0xe01d;
+        }
+    }
+    return pv_scan(code);
+}
+
+static inline int32_t pv_scroll(double delta, int precise) {
+    if (!isfinite(delta)) return 0;
+    double scaled = delta * (precise ? 4 : 120);
+    return (int32_t)lround(fmax(-12000.0, fmin(12000.0, scaled)));
+}
+
+// Retain subpixel motion from trackpads until it adds up to a whole count.
+static inline uint16_t pv_motion(uint16_t total, double delta, double *fraction) {
+    if (!isfinite(delta)) return total;
+    double sum = *fraction + fmax(-32767.0, fmin(32767.0, delta));
+    int32_t whole = (int32_t)sum;
+    *fraction = sum - whole;
+    return (uint16_t)(total + whole);
+}

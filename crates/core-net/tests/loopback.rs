@@ -88,6 +88,7 @@ async fn run(simulated: bool) -> Result<()> {
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
             let sender = async {
                 client.wait_for_control().await?;
+                client.wait_for_relative().await?;
                 client.desktop_send(1, Heartbeat).await?;
                 client.desktop_send(2, Button(1, true, 30, 40)).await?;
                 assert_eq!(rx.recv().await, Some(Button(1, true, 30, 40)));
@@ -112,10 +113,34 @@ async fn run(simulated: bool) -> Result<()> {
                     }))
                 );
                 assert_eq!(rx.recv().await, Some(Release));
-                client.desktop_send(7, Heartbeat).await?;
+                client.desktop_send(7, RelativeLease(0, 0)).await?;
+                client
+                    .desktop_send(8, RelativeButton(1, true, 0, 0))
+                    .await?;
+                assert_eq!(
+                    rx.recv().await,
+                    Some(Event(InputEvent::MouseButton {
+                        button: 1,
+                        down: true
+                    }))
+                );
+                client.desktop_send(10, Relative(5, 65533)).await?;
+                assert_eq!(rx.recv().await, Some(Delta(5, -3)));
+                client.desktop_send(9, Relative(2, 1)).await?;
+                client
+                    .desktop_send(12, RelativeButton(1, false, 3, 1))
+                    .await?;
+                assert_eq!(rx.recv().await, Some(Delta(-2, 4)));
+                assert_eq!(
+                    rx.recv().await,
+                    Some(Event(InputEvent::MouseButton {
+                        button: 1,
+                        down: false
+                    }))
+                );
                 client
                     .desktop_send(
-                        8,
+                        13,
                         Event(InputEvent::Key {
                             scan_code: 42,
                             down: true,

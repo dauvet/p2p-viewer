@@ -17,6 +17,10 @@ NS_SWIFT_UI_ACTOR
 @property(nonatomic, readonly) NSString *sessionSummary;
 - (void)beginTrial;
 - (NSString *)finishTrial;
+@property(nonatomic) BOOL relativeMouse;
+@property(nonatomic) BOOL windowsKeys;
+@property(nonatomic) BOOL forwardShortcuts;
+@property(nonatomic, readonly) NSString *controlError;
 - (BOOL)beginControl:(void (^)(void))finished NS_SWIFT_NAME(beginControl(_:));
 - (void)stop;
 @end

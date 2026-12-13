@@ -23,6 +23,14 @@ The native bridge runs QUIC and synchronous low-delay hardware decoding off the 
 
 On a trusted LAN, start `.\target\release\win-host.exe control 60 h264 600` as the normal Windows user. Only this mode grants the paired viewer keyboard and pointer access. Use a random PIN for normal sessions. With P2P_VIEWER_TEST_PEER set, verify the displayed client address and type `allow` in the host console after pairing to authorize that single test session. Do not run the host elevated.
 
-Once video is visible, release all modifiers and click the keyboard icon. The viewer hides its controls and displays a banner. Escape or switching away returns control to the Mac. Click the icon to re-enable it. Command maps to Ctrl, Control to the Windows key and Option to Alt. Keyboard positions follow the Windows layout. System-reserved shortcuts, IME text, relative mouse lock, elevated apps and the secure desktop are outside this milestone. Pointer coordinates refer to the shared output. Keyboard events go to the foreground Windows application, which may be on a different monitor.
+Once video is visible, release all modifiers and click the keyboard icon. The viewer hides its controls and displays a banner. Escape or switching away returns control to the Mac. Click the icon to re-enable it. Command maps to Ctrl, Control to the Windows key and Option to Alt. Keyboard positions follow the Windows layout. IME text, elevated apps and the secure desktop are outside this milestone. Pointer coordinates refer to the shared output. Keyboard events go to the foreground Windows application, which may be on a different monitor.
 
 For a hardware check, use a blank Notepad document. Type, select with Command-A, drag across text, scroll and click near each edge. Switch away while holding Shift and check that typing locally on Windows is normal. Repeat during a network interruption. A missing heartbeat closes the interactive session after two seconds. The host attempts to release held buttons and keys on exit. Windows can reject injection across privilege levels.
+
+### Control settings
+
+Open the sliders menu before clicking the keyboard icon. Settings are remembered on the Mac. The defaults remain absolute pointing, Mac shortcuts and local system shortcuts.
+
+- **Lock pointer** hides and disconnects the local pointer from mouse motion. Use it for applications driven by relative motion. Escape or loss of focus restores the pointer. Use absolute mode if you need a visible pointer on the remote desktop.
+- **Windows** maps Command to Win and Control to Ctrl. Mac mode swaps those roles. Option remains Alt.
+- **Forward shortcuts** requests a session event tap only during focused control. It redirects Command with Tab, Space or grave using the selected mapping. Other system shortcuts remain local. If macOS denies access, allow Accessibility for the viewer or disable this option. Escape stays local. Use both updated binaries for relative mode.
