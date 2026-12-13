@@ -15,5 +15,10 @@ jobs:
       - run: xcrun swiftc -typecheck scripts/stop-mac.swift
       - run: bash scripts/test-run-mac.sh
       - run: bash scripts/run-mac.sh --build-only
+      - name: Verify viewer identity for Accessibility
+        run: |
+          signature=$(codesign -dv --verbose=4 target/mac/Release/P2PViewerMac.app 2>&1)
+          grep -Fxq 'Identifier=com.dauvet.P2PViewerMac' <<< "$signature"
+          grep -Eq '^CDHash=[[:xdigit:]]{40}$' <<< "$signature"
       - run: xcrun -sdk macosx metal -c apple/P2PViewerMac/Renderer/Video.metal -o target/Video.air
       - run: cargo test --locked -p core-ffi

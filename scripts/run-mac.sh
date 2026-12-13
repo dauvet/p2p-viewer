@@ -14,7 +14,8 @@ app="$out/Release/P2PViewerMac.app"
 prefs="$HOME/Library/Application Support/$bundle"
 pin="$prefs/signing-identity"
 identity=""
-migrate=false
+had_app=false
+last_build="$prefs/accessibility-build"
 
 select_identity() {
     local identities candidates
@@ -46,12 +47,7 @@ select_identity() {
 
 if [[ "$mode" != --build-only ]]; then
     select_identity
-    if [[ -n "$identity" && ! -e "$pin" && -d "$app" ]]; then
-        previous=$(codesign -dv "$app" 2>&1 || true)
-        if grep -Fxq "Identifier=$bundle" <<< "$previous" && grep -Fxq "Signature=adhoc" <<< "$previous"; then
-            migrate=true
-        fi
-    fi
+    if [[ -d "$app" ]]; then had_app=true; fi
     xcrun swift scripts/stop-mac.swift "$bundle"
 fi
 
@@ -72,18 +68,44 @@ if [[ -n "$identity" ]]; then
     echo "Signing identity: $identity"
 fi
 
-# A reset revokes an existing grant. Never reset on routine rebuilds.
-if [[ "$mode" == --reset-accessibility || "$migrate" == true ]]; then
+# Compare the final signed bundle, including when no development certificate
+# exists. Rebuilding ad hoc can invalidate the old entry despite its enabled toggle.
+signature=$(codesign -dv --verbose=4 "$app" 2>&1)
+if ! grep -Fxq "Identifier=$bundle" <<< "$signature"; then
+    echo "Unexpected viewer identifier. Leaving Accessibility unchanged." >&2
+    exit 1
+fi
+if [[ -z "$identity" ]]; then
+    hash=$(awk -F= '$1=="CDHash" {print $2}' <<< "$signature")
+    if [[ ! "$hash" =~ ^[[:xdigit:]]{40}$ ]]; then
+        echo "Cannot identify the ad hoc build. Leaving Accessibility unchanged." >&2
+        exit 1
+    fi
+    build_key="adhoc:$hash"
+else
+    build_key="signed:$identity"
+fi
+previous=""
+if [[ -f "$last_build" ]]; then previous=$(cat "$last_build"); fi
+remember=true
+if [[ "$mode" == --reset-accessibility || ( "$previous" != "$build_key" && ( "$had_app" == true || -n "$previous" ) ) ]]; then
     echo "Resetting Accessibility for $bundle only."
     if ! tccutil reset Accessibility "$bundle"; then
         echo "Reset failed. Check Privacy & Security > Accessibility for an old P2P Viewer entry." >&2
+        remember=false
         if [[ "$mode" == --reset-accessibility ]]; then exit 1; fi
     fi
 fi
+mkdir -p "$prefs"
 if [[ -n "$identity" ]]; then
-    mkdir -p "$prefs"
     tmp=$(mktemp "$prefs/signing-identity.XXXXXX")
     printf '%s\n' "$identity" > "$tmp"
     mv -f "$tmp" "$pin"
 fi
-open "$app"
+# The app, not Terminal, must make the Accessibility request.
+open -n "$app" --args --request-accessibility
+if [[ "$remember" == true ]]; then
+    tmp=$(mktemp "$prefs/accessibility-build.XXXXXX")
+    printf '%s\n' "$build_key" > "$tmp"
+    mv -f "$tmp" "$last_build"
+fi

@@ -23,6 +23,7 @@ private struct ViewerScreen: View {
     @AppStorage("endpoint") private var endpoint = ""
     @State private var hosts: [String] = []
     @State private var scanning = false
+    @State private var checkedAccessibility = false
     @State private var viewer: PVViewer?
     @State private var playing = false
     @State private var videoReady = false
@@ -155,7 +156,16 @@ private struct ViewerScreen: View {
             }
         }
         .tint(accent)
-        .onAppear { if viewer == nil { scan() } }
+        .onAppear {
+            if !checkedAccessibility && CommandLine.arguments.contains("--request-accessibility") {
+                checkedAccessibility = true
+                if !PVViewer.requestAccessibility(),
+                   let settings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(settings)
+                }
+            }
+            if viewer == nil { scan() }
+        }
         .onDisappear { disconnect() }
         .task(id: playing) {
             guard playing, let surface = viewer else { return }

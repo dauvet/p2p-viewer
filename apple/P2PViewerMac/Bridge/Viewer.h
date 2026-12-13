@@ -5,6 +5,7 @@ NS_ASSUME_NONNULL_BEGIN
 // All notifications arrive on the main queue. Each view represents one connection.
 NS_SWIFT_UI_ACTOR
 @interface PVViewer : NSView
++ (BOOL)requestAccessibility NS_SWIFT_NAME(requestAccessibility());
 + (void)scan:(void (^)(NSArray<NSString *> *, NSString * _Nullable))completion;
 - (void)start:(NSString *)address
     challenge:(void (^)(NSString *, BOOL))challenge

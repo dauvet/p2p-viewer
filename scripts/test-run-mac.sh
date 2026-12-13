@@ -22,8 +22,9 @@ case "$name" in
         if [[ "$keys" != none ]]; then echo "  1) $first \"Apple Development: Personal\""; fi
         if [[ "$keys" == both ]]; then echo "  2) $second \"Apple Development: Work\""; fi ;;
     codesign)
-        if [[ "$1" == -dv ]]; then echo "Identifier=com.dauvet.P2PViewerMac"; echo "Signature=adhoc"; fi
+        if [[ "$1" == -dv ]]; then echo "Identifier=com.dauvet.P2PViewerMac"; echo "CDHash=$build_hash"; echo "Signature=adhoc"; fi
         if [[ "$1" == --sign || "$1" == --force ]]; then exit "${sign_status:-0}"; fi ;;
+    tccutil) exit "${reset_status:-0}" ;;
     xcrun) exit "${stop_status:-0}" ;;
 esac
 MOCK
@@ -38,10 +39,19 @@ run --build-only
 absent '^(security|codesign|xcrun|open|tccutil) '
 if run; then exit 1; fi
 absent '^(xcrun|open|tccutil) '
-export keys=none
+export keys=none build_hash="$first"
 run
-grep -q '^open ' "$LOG"
-absent '^(codesign|tccutil) '
+grep -q '^open -n .*P2PViewerMac.app --args --request-accessibility$' "$LOG"
+grep -q '^tccutil reset Accessibility com.dauvet.P2PViewerMac$' "$LOG"
+run
+absent '^tccutil '
+export build_hash="$second"
+run
+grep -q '^tccutil reset Accessibility com.dauvet.P2PViewerMac$' "$LOG"
+if reset_status=1 run --reset-accessibility; then exit 1; fi
+absent '^open '
+run --reset-accessibility
+grep -q '^open -n .*P2PViewerMac.app --args --request-accessibility$' "$LOG"
 export keys=one
 if sign_status=1 run; then exit 1; fi
 absent '^(open|tccutil) '

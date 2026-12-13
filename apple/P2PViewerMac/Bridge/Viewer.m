@@ -79,6 +79,12 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
 
 @implementation PVViewer
 
++ (BOOL)requestAccessibility {
+    if (AXIsProcessTrusted()) return YES;
+    NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+    return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+}
+
 + (void)scan:(void (^)(NSArray<NSString *> *, NSString *))completion {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         NSMutableArray *result = [NSMutableArray array];
@@ -346,9 +352,7 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
             self.tapSource = CFMachPortCreateRunLoopSource(NULL, self.shortcutTap, 0);
         if (!self.tapSource) {
             [self restoreDevices];
-            // Ask only after the user explicitly enables shortcut forwarding.
-            NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
-            if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options)) {
+            if (![PVViewer requestAccessibility]) {
                 self.controlError = @"Allow P2P Viewer in Privacy & Security > Accessibility, then retry control.";
             } else {
                 self.controlError = @"Shortcut capture failed. Turn off shortcut forwarding and retry control.";
