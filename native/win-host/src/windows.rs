@@ -297,6 +297,14 @@ struct DrainStats {
     expired: u64,
     no_slack: u64,
     max_wait: Duration,
+    total_wait: Duration,
+}
+
+// Only poll when over budget. Never hold a QUIC lock between samples.
+fn wait_for_sample(start: Instant, target: Duration) {
+    while start.elapsed() < target {
+        std::hint::spin_loop();
+    }
 }
 
 impl DrainStats {
@@ -309,27 +317,35 @@ impl DrainStats {
         mut sample: impl FnMut(Duration) -> (Duration, usize),
     ) -> bool {
         let limit = slack.min(Duration::from_millis(1));
-        let step = Duration::from_micros(250);
-        if limit < step {
+        if limit < Duration::from_micros(250) {
             self.no_slack += 1;
             return false;
         }
         self.attempts += 1;
+        // Absolute offsets prevent drift. Leave 1/8 of the window for the
+        // final queue read instead of scheduling it exactly at the deadline.
         let mut elapsed = Duration::ZERO;
-        while elapsed + step <= limit {
-            let (observed, backlog) = sample(step);
-            self.max_wait = self.max_wait.max(observed);
+        let mut admitted = false;
+        for tick in [1, 3, 5, 7] {
+            let target = limit * tick / 8;
+            if target <= elapsed {
+                continue;
+            }
+            let (observed, backlog) = sample(target);
+            elapsed = observed;
             if observed > limit {
                 self.expired += 1;
-                return false;
+                break;
             }
             if backlog <= budget {
                 self.recovered += 1;
-                return true;
+                admitted = true;
+                break;
             }
-            elapsed = observed.max(elapsed + step);
         }
-        false
+        self.max_wait = self.max_wait.max(elapsed);
+        self.total_wait += elapsed;
+        admitted
     }
 }
 
@@ -339,10 +355,10 @@ fn backlog_bursts_and_sustained_pressure() {
     let mut admitted = 0;
     for frame in 0..10_000 {
         let mut polls = 0;
-        let ok = stats.recheck(Duration::from_millis(4), 52083, |step| {
+        let ok = stats.recheck(Duration::from_millis(4), 52083, |target| {
             polls += 1;
             (
-                step * polls,
+                target,
                 if frame % 2 == 0 && polls == 2 {
                     52083
                 } else {
@@ -355,7 +371,8 @@ fn backlog_bursts_and_sustained_pressure() {
     }
     assert_eq!(admitted, 5000);
     assert_eq!(stats.recovered, 5000);
-    assert_eq!(stats.max_wait, Duration::from_millis(1));
+    assert_eq!(stats.max_wait, Duration::from_micros(875));
+    assert_eq!(stats.total_wait, Duration::from_millis(6250));
 }
 
 #[test]
@@ -378,6 +395,63 @@ fn backlog_check_rejects_late_wakes_and_preserves_send_reserve() {
     );
 }
 
+#[test]
+fn backlog_recheck_skips_missed_offsets() {
+    let mut stats = DrainStats::default();
+    let mut offsets = vec![];
+    assert!(stats.recheck(Duration::from_millis(1), 100, |target| {
+        offsets.push(target.as_micros());
+        if offsets.len() == 1 {
+            (Duration::from_micros(640), 101)
+        } else {
+            (target, 100)
+        }
+    }));
+    assert_eq!(offsets, [125, 875]);
+}
+
+#[test]
+#[ignore = "wall-clock comparison, run on Windows without other load"]
+fn compare_recheck_timing() {
+    // Synthetic queue draining after 400 us. Report rather than assert timing
+    // because preemption depends on machine load.
+    for spin in [false, true] {
+        let mut stats = DrainStats::default();
+        for _ in 0..200 {
+            let start = Instant::now();
+            if spin {
+                stats.recheck(Duration::from_millis(1), 0, |target| {
+                    wait_for_sample(start, target);
+                    let elapsed = start.elapsed();
+                    (elapsed, usize::from(elapsed < Duration::from_micros(400)))
+                });
+            } else {
+                stats.attempts += 1;
+                loop {
+                    std::thread::sleep(Duration::from_micros(250));
+                    let elapsed = start.elapsed();
+                    if elapsed > Duration::from_millis(1) {
+                        stats.expired += 1;
+                    } else if elapsed >= Duration::from_micros(400) {
+                        stats.recovered += 1;
+                    } else if elapsed <= Duration::from_micros(750) {
+                        continue;
+                    }
+                    stats.total_wait += elapsed;
+                    break;
+                }
+            }
+        }
+        println!(
+            "spin={spin} admitted={} late={} mean={:?}",
+            stats.recovered,
+            stats.expired,
+            stats.total_wait / 200
+        );
+        assert_eq!(stats.recovered + stats.expired, stats.attempts);
+    }
+}
+
 async fn capture(
     session: Option<&Session>,
     fps: u32,
@@ -398,6 +472,8 @@ async fn capture(
     let mut default_trial = Trial::default();
     let paced_viewer = channel.is_none() && session.is_some() && !hevc && fps == 60;
     let mut drain = DrainStats::default();
+    let mut late_before_read = 0u64;
+    let mut max_read = Duration::ZERO;
     if paced_viewer {
         default_trial.profile = core_net::live::tune::STREAM_PROFILE;
         println!("H.264 60 FPS | paced IDR | paired input link on demand");
@@ -475,10 +551,17 @@ async fn capture(
                     let slack = period.saturating_sub(
                         Duration::from_micros(us.into()) + Duration::from_millis(reserve),
                     );
-                    drain.recheck(slack, budget, |step| {
-                        std::thread::sleep(step);
+                    drain.recheck(slack, budget, |target| {
+                        wait_for_sample(check_start, target);
+                        let before = check_start.elapsed();
+                        if before > slack.min(Duration::from_millis(1)) {
+                            late_before_read += 1;
+                            return (before, backlog);
+                        }
                         let pending = capacity.saturating_sub(s.video_space());
-                        (check_start.elapsed(), pending)
+                        let after = check_start.elapsed();
+                        max_read = max_read.max(after - before);
+                        (after, pending)
                     })
                 });
             let sent = if !admitted {
@@ -549,8 +632,10 @@ async fn capture(
     );
     if session.is_some() {
         if paced_viewer {
-            println!("Backlog recheck | attempts {} | admitted {} | late wakes {} | no slack {} | max wait {:.3} ms",
-                drain.attempts, drain.recovered, drain.expired, drain.no_slack, drain.max_wait.as_secs_f64()*1000.);
+            println!("Recheck timing | late before read {late_before_read} | late during read {} | max read {:.3} ms",
+                drain.expired - late_before_read, max_read.as_secs_f64()*1000.);
+            println!("Backlog recheck | attempts {} | admitted {} | late {} | still queued {} | no slack {} | max wait {:.3} ms | total wait {:.3} ms",
+                drain.attempts, drain.recovered, drain.expired, drain.attempts - drain.recovered - drain.expired, drain.no_slack, drain.max_wait.as_secs_f64()*1000., drain.total_wait.as_secs_f64()*1000.);
         }
         println!("Sender drops by cause | backlog {backlog_drops} | timeout {timeouts} (partial {partial}) | IDR drops {key_drops} | peak backlog {peak_backlog} B");
         println!(
