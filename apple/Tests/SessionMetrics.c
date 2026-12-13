@@ -14,6 +14,28 @@ int main(void) {
     assert(pv_motion(0, -0.5, &remainder) == 0);
     assert(pv_motion(0, -0.5, &remainder) == 65535);
     assert(pv_motion(65535, 2, &remainder) == 1);
+    uint16_t x, y;
+    assert(pv_point(800, 500, 1600, 1000, 16.0/9, 0, &x, &y));
+    assert(x == 32768 && y == 32768);
+    assert(!pv_point(0, 49, 1600, 1000, 16.0/9, 0, &x, &y));
+    assert(pv_point(0, 50, 1600, 1000, 16.0/9, 0, &x, &y));
+    assert(x == 0 && y == 65535);
+    assert(pv_point(0, 50, 1600, 1000, 16.0/9, 1, &x, &y) && y == 0);
+    assert(!pv_point(1600, 50, 1600, 1000, 16.0/9, 0, &x, &y));
+    assert(!pv_point(99, 90, 1000, 600, 4.0/3, 0, &x, &y));
+    assert(pv_point(100, 300, 1000, 600, 4.0/3, 0, &x, &y) && x == 0);
+    assert(!pv_point(100, 90, 0, 0, NAN, 0, &x, &y));
+    assert(pv_mapped_scan(54, 0) == 0xe01d && pv_mapped_scan(54, 1) == 0xe05c);
+    assert(pv_mapped_scan(59, 0) == 0xe05b && pv_mapped_scan(59, 1) == 29);
+    uint64_t held = 0;
+    for (int key = 48; key <= 50; ++key) {
+        assert(!pv_shortcut(&held, key, 1, 0));
+        assert(pv_shortcut(&held, key, 1, 1));
+        assert(pv_shortcut(&held, key, 0, 0));
+        assert(!pv_shortcut(&held, key, 0, 1));
+    }
+    assert(!pv_shortcut(&held, 53, 1, 1) && !pv_shortcut(&held, -1, 1, 1));
+    assert(!held);
     PVSessionMetrics s = {0};
     pv_record(&s, 1, 0);
     pv_record(&s, 1, NAN);

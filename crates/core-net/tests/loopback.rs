@@ -327,3 +327,55 @@ async fn exercise_cursor(host: &core_net::Session, client: &core_net::Session) -
         r=client.receive_cursor(|p|publish.send(p).unwrap())=>panic!("cursor receiver ended early {r:?}"),
     }
 }
+
+#[tokio::test]
+async fn control_watchdog_only_runs_during_active_lease() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (server, hash) = host(dir.path(), 0)?;
+    let addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr()?.port()));
+    let ep = support::client(&server, true)?;
+    let (accepted, connected) = tokio::join!(
+        async {
+            core_net::accept_test_peer(
+                server.accept().await.unwrap().await?,
+                std::net::Ipv4Addr::LOCALHOST,
+                |_| {},
+            )
+            .await
+        },
+        connect_on(ep, addr, dir.path(), |fp, _| {
+            assert_eq!(fp, hash);
+            Ok(*b"000001")
+        })
+    );
+    let host = accepted?;
+    let (_ep, client) = connected?;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let monitor = client.watch_control_link(rx);
+    tokio::pin!(monitor);
+    // A static video with active reliable lease traffic still produces ACKs.
+    let healthy = async {
+        tx.send_replace(true);
+        for n in 1..=10 {
+            client
+                .desktop_send(n, core_net::desktop::Action::Heartbeat)
+                .await?;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        tx.send_replace(false);
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        _=&mut monitor=>panic!("healthy or inactive session ended"),
+        r=healthy=>r?,
+    }
+    // Replace the in-memory link with a different peer, losing both directions.
+    let _unused = support::client(&server, true)?;
+    tx.send_replace(true);
+    let start = std::time::Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), &mut monitor).await?;
+    assert!(start.elapsed() >= Duration::from_secs(3));
+    host.close();
+    Ok(())
+}

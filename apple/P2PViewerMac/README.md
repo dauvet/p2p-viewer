@@ -35,6 +35,8 @@ On a trusted LAN, start `.\target\release\win-host.exe control 60 h264 600` as t
 
 Once video is visible, release all modifiers and click the keyboard icon. The viewer hides its controls and displays a banner. Escape or switching away returns control to the Mac. Click the icon to re-enable it. Command maps to Ctrl, Control to the Windows key and Option to Alt. Keyboard positions follow the Windows layout. IME text, elevated apps and the secure desktop are outside this milestone. Pointer coordinates refer to the shared output. Keyboard events go to the foreground Windows application, which may be on a different monitor.
 
+Switching away or pressing Escape releases control and discards unsent actions. During control a silent connection ends after about three seconds without new QUIC acknowledgements, including when the desktop is static. Restore the network and pair again. See the [Phase 4 checklist](../../docs/PHASE4.md).
+
 The yellow control banner identifies the actions Windows has declined. Each warning clears after Windows accepts that kind of input again. A separate message appears during display recovery or while the host is trying to release a held key or button. Press Esc to leave control. A successful Windows input call does not guarantee that the foreground application uses it.
 
 For a hardware check, use a blank Notepad document. Type, select with Command-A, drag across text, scroll and click near each edge. Switch away while holding Shift and check that typing locally on Windows is normal. Repeat during a network interruption. A missing heartbeat closes the interactive session after two seconds. The host attempts to release held buttons and keys on exit. Windows can reject injection across privilege levels.

@@ -21,7 +21,18 @@ New-Service -Name P2PViewerHost -DisplayName "P2P Viewer session control" -Binar
 Start-Service -Name P2PViewerHost
 ~~~
 
-From a **normal** terminal on the unlocked Windows console, run `.\target\release\win-host.exe agent 60 h264 600`. Connect from the Mac as for standalone control. Only the managed mode monitors the service. The agent polls the service and console every 250 ms. A stopped, paused or restarted service, a locked or disconnected console, a user switch, or a failed state query ends the session. A brief change entirely between polls can go undetected. To verify, pause the service with `Suspend-Service P2PViewerHost` and check the viewer disconnects. After `Resume-Service P2PViewerHost`, explicitly start a new agent and pair again. Repeat with Windows lock and unlock. Elevated windows and secure desktops stay outside the agent's permissions.
+From a **normal** PowerShell window on the unlocked Windows console, run the read-only check first. It does not pair, listen on a port or start the service.
+
+~~~powershell
+.\target\release\win-host.exe doctor
+.\target\release\win-host.exe doctor agent
+~~~
+
+The first command checks standalone control. The second also requires an installed and running P2PViewerHost, service notifications and unlocked WTS session information. Use only the first check for standalone control. Neither check opens DXGI or tests GPU encoding.
+
+For managed mode, launch `.\target\release\win-host.exe agent 60 h264 600` as the signed-in non-elevated user. Standalone control and managed mode both verify the current desktop and local console every 100 ms, and check the sending thread's own desktop before SendInput. The managed agent also checks the service PID and WTS state, and latches stop and pause notifications even across a quick resume. These checks include the time waiting for pairing. On loss of permission, the host ends sharing and requires fresh pairing. A transition entirely between console observations can go unnoticed.
+
+An administrator can pause the managed service with `Suspend-Service P2PViewerHost` and later run `Resume-Service P2PViewerHost`. Resuming never reconnects the previous peer. Start a fresh agent. Secure desktop prompts and Windows sign-in require local interaction. See the [Phase 4 checks](../../docs/PHASE4.md).
 
 For removal in elevated PowerShell, stop the service if running, then run `sc.exe delete P2PViewerHost`. After Windows removes the registration the copied service executable can be removed. No service is installed during a build or a normal viewer session.
 

@@ -333,6 +333,7 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
             | "isolate"
             | "isolate-pattern"
     ) {
+        println!("win-host doctor [agent]");
         println!("win-host isolate|isolate-pattern [seconds_per_phase=300] [port=45321]");
         println!("win-host verify|verify-pattern [seconds_per_case=300] [port=45321]");
         println!("win-host tune|tune-pattern [seconds_per_case=30] [port=45321]");
@@ -465,10 +466,7 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
         .await?
     });
     if let Some(binding) = binding {
-        ensure!(
-            binding.set(Arc::downgrade(&session)).is_ok(),
-            "agent already paired"
-        );
+        binding.attach(&session)?;
         tokio::task::yield_now().await;
     }
     if mode == "agent" && test_peer.is_some() {

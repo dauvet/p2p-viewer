@@ -52,3 +52,33 @@ static inline uint16_t pv_motion(uint16_t total, double delta, double *fraction)
     *fraction = sum - whole;
     return (uint16_t)(total + whole);
 }
+
+// Map Cocoa points into the video viewport, excluding letterbox bars.
+// Coordinate scaling is independent of the display's backing scale.
+static inline int pv_point(double px, double py, double width, double height,
+                           double aspect, int flipped, uint16_t *x, uint16_t *y) {
+    if (!isfinite(px) || !isfinite(py) || !isfinite(aspect) || !isfinite(width) ||
+        !isfinite(height) || width <= 0 || height <= 0 || aspect <= 0) return 0;
+    double w = fmin(width, height * aspect), h = w / aspect;
+    double left = (width - w) * 0.5, bottom = (height - h) * 0.5;
+    if (w <= 0 || h <= 0 || px < left || px >= left + w ||
+        py < bottom || py >= bottom + h) return 0;
+    double v = (py - bottom) / h;
+    *x = (uint16_t)lround((px - left) / w * 65535);
+    *y = (uint16_t)lround((flipped ? v : 1.0 - v) * 65535);
+    return 1;
+}
+
+// Swallow a matching key-up even if Command was released before the key.
+static inline int pv_shortcut(uint64_t *held, int64_t key, int down, int command) {
+    if (key != 48 && key != 49 && key != 50) return 0;
+    uint64_t bit = UINT64_C(1) << key;
+    if (down) {
+        if (!command) return 0;
+        *held |= bit;
+    } else {
+        if (!(*held & bit)) return 0;
+        *held &= ~bit;
+    }
+    return 1;
+}

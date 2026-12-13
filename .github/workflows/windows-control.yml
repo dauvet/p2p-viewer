@@ -1,0 +1,40 @@
+name: Windows control
+on:
+  push:
+    branches: [main]
+    paths: ['native/win-host/**', 'native/win-hwenc/**', 'crates/**', 'Cargo.*', '.github/workflows/windows-control.yml']
+permissions:
+  contents: read
+jobs:
+  control:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p win-host
+      - run: cargo test --locked -p win-host
+      - run: cargo test --locked -p core-net --test loopback control_watchdog
+      - name: Verify service lifecycle in a disposable Windows VM
+        shell: pwsh
+        env:
+          P2P_SERVICE_CI: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'P2PViewerHost'
+          if (Get-Service -Name $name -ErrorAction SilentlyContinue) { throw 'Unexpected existing service' }
+          $folder = New-Item -ItemType Directory -Path (Join-Path $env:ProgramFiles "P2PViewerHost-$env:GITHUB_RUN_ID")
+          $exe = Join-Path $folder.FullName 'host-service.exe'
+          Copy-Item -LiteralPath .\target\debug\host-service.exe -Destination $exe
+          $account = [pscredential]::new('NT AUTHORITY\LocalService', [System.Security.SecureString]::new())
+          New-Service -Name $name -BinaryPathName ('"' + $exe + '"') -StartupType Manual -Credential $account
+          try {
+            Start-Service -Name $name
+            cargo test --locked -p win-host --bin win-host service_lifecycle_on_scm -- --ignored --nocapture
+            if ($LASTEXITCODE) { throw 'Service test failed' }
+            if ((Get-Service $name).Status -ne 'Stopped') { throw 'Service did not stop' }
+          } finally {
+            Stop-Service -Name $name -ErrorAction SilentlyContinue
+            Remove-Service -Name $name
+          }

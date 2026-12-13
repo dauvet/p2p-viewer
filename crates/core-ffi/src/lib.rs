@@ -30,6 +30,11 @@ impl InputQueue {
     // Both move formats contain totals. Never merge across a reliable action.
     fn push(&self, action: Action) -> bool {
         let mut q = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        // Focus loss must discard queued input, including a full queue.
+        // The reliable Release clears any presses already delivered.
+        if action == Action::Release {
+            q.clear();
+        }
         if matches!(action, Action::Move(..) | Action::Relative(..)) {
             if let Some(last) = q.back_mut() {
                 if matches!(
@@ -75,6 +80,7 @@ impl InputQueue {
 
 pub struct PvInput {
     ready: Arc<AtomicBool>,
+    controlling: watch::Sender<bool>,
     cursor: watch::Sender<(bool, Cursor)>,
     cursor_ready: Arc<AtomicBool>,
     input_status: Arc<AtomicU8>,
@@ -88,6 +94,7 @@ pub struct PvInput {
 pub extern "C" fn pv_input_new() -> *mut PvInput {
     Box::into_raw(Box::new(PvInput {
         ready: Arc::default(),
+        controlling: watch::channel(false).0,
         cursor: watch::channel((false, Cursor::default())).0,
         cursor_ready: Arc::default(),
         input_status: Arc::default(),
@@ -174,6 +181,11 @@ pub unsafe extern "C" fn pv_input_send(
         return false;
     }
     if matches!(op, 6..=8) {
+        port.controlling.send_if_modified(|active| {
+            let changed = *active != (op != 6);
+            *active = op != 6;
+            changed
+        });
         port.cursor.send_if_modified(|(locked, _)| {
             let changed = *locked != (op == 8);
             *locked = op == 8;
@@ -474,6 +486,16 @@ unsafe fn view(
             let mut next = None;
             let mut first_frame = true;
             let mut updates = input.as_ref().map(|p| p.cursor.subscribe());
+            let watchdog=async {
+                if let Some(port)=input.as_ref() {
+                    session.watch_control_link(port.controlling.subscribe()).await;
+                    port.ready.store(false, Ordering::Release);
+                    session.close();
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::pin!(watchdog);
             let mut previous: Option<Arc<Shape>> = None;
             let mut retry = None;
             'video: loop {
@@ -484,6 +506,7 @@ unsafe fn view(
                     loop {
                         tokio::select! {
                             _ = &mut cancel => break 'video,
+                            _ = &mut watchdog => anyhow::bail!("Control link lost. Check Wi-Fi and pair again."),
                             result = &mut receive => match result {
                                 Err(error) if core_net::is_stream_end(&error) => break 'video,
                                 other => break other?,
@@ -548,24 +571,40 @@ mod tests {
         }
         assert!(queue.push(Action::Button(1, true, 4095, 0)));
         assert!(queue.push(Action::Move(9, 7)));
+        assert_eq!(queue.actions.lock().unwrap().len(), 3);
+        for expected in [
+            Action::Move(4095, 0),
+            Action::Button(1, true, 4095, 0),
+            Action::Move(9, 7),
+        ] {
+            assert_eq!(queue.pop().await, expected);
+        }
         assert!(queue.push(Action::Release));
         assert!(queue.push(Action::RelativeLease(0, 0)));
         for i in 0..4096 {
             assert!(queue.push(Action::Relative(0, i)));
         }
-        assert!(queue.push(Action::Release));
-        assert_eq!(queue.actions.lock().unwrap().len(), 7);
+        assert_eq!(queue.actions.lock().unwrap().len(), 3);
         for expected in [
-            Action::Move(4095, 0),
-            Action::Button(1, true, 4095, 0),
-            Action::Move(9, 7),
             Action::Release,
             Action::RelativeLease(0, 0),
             Action::Relative(0, 4095),
-            Action::Release,
         ] {
             assert_eq!(queue.pop().await, expected);
         }
+    }
+
+    #[tokio::test]
+    async fn focus_loss_replaces_full_queue_and_precedes_next_lease() {
+        let queue = InputQueue::default();
+        for _ in 0..INPUT_CAPACITY {
+            assert!(queue.push(Action::Button(1, true, 30, 40)));
+        }
+        assert!(queue.push(Action::Release));
+        assert!(queue.push(Action::Heartbeat));
+        assert_eq!(queue.actions.lock().unwrap().len(), 2);
+        assert_eq!(queue.pop().await, Action::Release);
+        assert_eq!(queue.pop().await, Action::Heartbeat);
     }
 
     #[test]

@@ -346,9 +346,11 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [x] Check ReleaseFrame and recover from DXGI_ERROR_INVALID_CALL or DXGI_ERROR_ACCESS_LOST during acquisition or release. Verified with simulated failures over paired H.264 and HEVC streams.
 - [x] Grant standalone control after pairing with the configured test peer. Keep the agent test prompt. Preserve video on SendInput refusal, discard denied actions and retry pending releases.
 - [x] Isolate Windows motion, button, keyboard and wheel refusals. Validate absolute click position, retry only failed releases and report input health to the Mac via IE01. Coalesce adjacent motion without crossing reliable input.
-- [ ] Verify the Mac warning and recovery during a live Windows refusal. Confirm unrelated actions still work and no stale press is replayed.
+- [x] Owner confirmed same-session recovery after exiting League of Legends. During the recovered interval Windows accepted 1,002 moves, 32 button events, 32 key events and 23 scroll events. See [known limitation and acceptance checks](PHASE4.md).
+- [ ] Visually confirm the warning on Mac during a live refusal and check that no stale press is replayed.
 - [x] Add opt-in host input logs for lease mode, received actions, SendInput results, skipped input and pending releases. No key values or coordinates are recorded.
 - [ ] Verify the fullscreen transition on the physical Windows desktop and Mac. The automated environment denied desktop duplication (0x80070005), so live recovery is still unverified.
+- [x] Discard unsent input on focus loss, restore local devices when the application resigns active, and terminate a silent control link after three seconds without QUIC ACK progress. Add tests for queue saturation, link loss, viewport edges and shortcut pairing.
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
 - [x] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).
 - [x] Windows: Add relative motion to the scan code and absolute mouse implementation.
@@ -359,7 +361,8 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [ ] Check actual Windows cursor visibility, text and resize shapes, hotspot alignment, idle motion, Retina resizing, fullscreen recovery and release on physical Windows and Mac hardware.
 - [ ] Verify relative lock, both keymaps and opt-in shortcut forwarding on Mac hardware. Confirm pointer release after Escape and focus loss.
 - [x] Add optional [LocalService lifecycle control and a non-elevated interactive agent](../native/win-host/README.md#optional-managed-desktop-session). The agent terminates its managed session on lock, service stop or loss of the local console.
-- [ ] Verify installed service pause, resume, stop, user switching and lock termination on Windows. Validate standard desktop applications separately from elevated ones.
+- [x] Add read-only console and service diagnostics, reject elevation, supervise both control modes and latch managed service interruptions. Add a disposable Windows CI lifecycle test.
+- [ ] Verify installed service pause, resume, stop, user switching and lock termination on the physical Windows host. Validate standard desktop applications separately from elevated ones.
 - [ ] Windows: Split into `HostService` (`SYSTEM`) + `HostAgent` (`OpenInputDesktop` / `SetThreadDesktop`) to control UAC & Lock Screen.
 - **DoD:** Seamless control across desktop, Task Manager, UAC prompts, and Lock Screen.
 

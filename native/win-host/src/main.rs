@@ -4,10 +4,20 @@ mod windows;
 #[cfg(windows)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("agent") {
-        return windows::agent::run().await;
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("agent") => windows::agent::run(true).await,
+        Some("control") => windows::agent::run(false).await,
+        Some("doctor") => {
+            let mode = args.next();
+            anyhow::ensure!(
+                matches!(mode.as_deref(), None | Some("agent")) && args.next().is_none(),
+                "win-host doctor [agent]"
+            );
+            windows::agent::doctor(mode.is_some())
+        }
+        _ => windows::run(None).await,
     }
-    windows::run(None).await
 }
 
 #[cfg(not(windows))]

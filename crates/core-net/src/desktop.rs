@@ -100,6 +100,38 @@ impl Pointer {
 }
 
 impl Session {
+    /// A desktop lease generates reliable traffic even with a static image.
+    /// Watch authenticated transport acknowledgements, never video FPS.
+    pub async fn watch_control_link(&self, mut active: tokio::sync::watch::Receiver<bool>) {
+        loop {
+            if !*active.borrow_and_update() {
+                if active.changed().await.is_err() {
+                    return;
+                }
+                continue;
+            }
+            let mut last = self.conn.stats().frame_rx.acks;
+            let mut since = Instant::now();
+            loop {
+                tokio::select! {
+                    changed=active.changed()=> {
+                        if changed.is_err(){return;}
+                        break;
+                    }
+                    _=tokio::time::sleep(Duration::from_millis(200))=>{
+                        let acks=self.conn.stats().frame_rx.acks;
+                        if last!=acks {
+                            last=acks;
+                            since=Instant::now();
+                        } else if since.elapsed()>=Duration::from_secs(3){
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     async fn uni(&self, data: &[u8]) -> Result<()> {
         let mut tx = self.conn.open_uni().await?;
         tx.write_all(data).await?;

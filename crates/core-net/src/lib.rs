@@ -185,6 +185,14 @@ impl Session {
         self.limit
     }
 
+    /// Revoke a paired desktop without disclosing local user or service details.
+    pub fn end_desktop(&self) {
+        self.conn.close(
+            4u32.into(),
+            b"Desktop unavailable. Check the Windows console and pair again.",
+        );
+    }
+
     pub fn close(&self) {
         self.conn.close(0u32.into(), b"done");
     }

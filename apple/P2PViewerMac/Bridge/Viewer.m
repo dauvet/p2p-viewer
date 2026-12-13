@@ -216,15 +216,10 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     }
     // Only handle the opted-in shortcuts. Normal typing stays in the window monitor.
     int64_t key = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-    if (key != 48 && key != 49 && key != 50) return event;
-    uint64_t bit = 1ULL << key;
-    if (type == kCGEventKeyDown) {
-        if (!(CGEventGetFlags(event) & kCGEventFlagMaskCommand)) return event;
-        viewer.shortcutKeys |= bit;
-    } else {
-        if (!(viewer.shortcutKeys & bit)) return event;
-        viewer.shortcutKeys &= ~bit;
-    }
+    uint64_t held = viewer.shortcutKeys;
+    if (!pv_shortcut(&held, key, type == kCGEventKeyDown,
+                     (CGEventGetFlags(event) & kCGEventFlagMaskCommand) != 0)) return event;
+    viewer.shortcutKeys = held;
     if (!pv_input_send(viewer.port, type == kCGEventKeyDown ? 1 : 2, pv_scan((uint16_t)key), 0, 0))
         [viewer endControl];
     return NULL;
@@ -251,17 +246,19 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
 - (void)endControl {
     [self restoreDevices];
-    if (!self.localMonitor) return;
-    [NSEvent removeMonitor:self.localMonitor];
+    if (!self.controlFinished) return;
+    if (self.localMonitor) [NSEvent removeMonitor:self.localMonitor];
     self.localMonitor = nil;
     [NSNotificationCenter.defaultCenter removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
+    [NSNotificationCenter.defaultCenter removeObserver:self name:NSApplicationDidResignActiveNotification object:nil];
     self.window.acceptsMouseMovedEvents = self.priorMoved;
     [self.lease invalidate];
     self.lease = nil;
     self.modifiers = 0;
     pv_input_send(self.port, 6, 0, 0, 0);
-    self.controlFinished();
+    void (^finished)(void) = self.controlFinished;
     self.controlFinished = nil;
+    finished();
 }
 
 - (void)lostFocus:(NSNotification *)note {
@@ -309,17 +306,13 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
             } else {
                 NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
                 double aspect = self.decoder.videoAspect;
-                if (aspect <= 0) return event;
-                double w = MIN(self.bounds.size.width, self.bounds.size.height * aspect);
-                double h = w / aspect;
-                NSRect video = NSMakeRect(NSMidX(self.bounds)-w/2, NSMidY(self.bounds)-h/2, w, h);
-                if (!NSPointInRect(p, video)) {
+                NSRect bounds = self.bounds;
+                if (!pv_point(p.x - NSMinX(bounds), p.y - NSMinY(bounds), NSWidth(bounds),
+                              NSHeight(bounds), aspect, self.isFlipped, &x, &y)) {
                     if (event.type == NSEventTypeMouseMoved) return event;
                     [self endControl];
                     return event;
                 }
-                x = (uint16_t)lround((p.x - video.origin.x) / w * 65535);
-                y = (uint16_t)lround((NSMaxY(video) - p.y) / h * 65535);
             }
             switch (event.type) {
                 case NSEventTypeScrollWheel:
@@ -399,6 +392,8 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     self.window.acceptsMouseMovedEvents = YES;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(lostFocus:)
         name:NSWindowDidResignKeyNotification object:self.window];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(lostFocus:)
+        name:NSApplicationDidResignActiveNotification object:NSApp];
     NSEventMask mask = NSEventMaskKeyDown | NSEventMaskKeyUp | NSEventMaskFlagsChanged |
         NSEventMaskMouseMoved | NSEventMaskScrollWheel | NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
         NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | NSEventMaskOtherMouseDown |
@@ -409,6 +404,11 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         PVViewer *viewer = weak;
         return viewer ? [viewer forwardEvent:e] : e;
     }];
+    if (!self.localMonitor) {
+        self.controlError = @"Could not monitor keyboard and pointer events. Try control again.";
+        [self endControl];
+        return NO;
+    }
     self.lease = [NSTimer timerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *timer) {
         PVViewer *viewer = weak;
         if (!viewer.window.isKeyWindow || !NSApp.isActive || (viewer.lockedPointer && !pv_cursor_ready(viewer.port)) || !pv_input_send(viewer.port, viewer.lockedPointer ? 8 : 7, 0, viewer.totalX, viewer.totalY))

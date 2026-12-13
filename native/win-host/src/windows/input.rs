@@ -23,6 +23,8 @@ impl std::fmt::Display for Declined {
 impl std::error::Error for Declined {}
 
 fn send(input: INPUT) -> Result<()> {
+    // Never issue an event to a different desktop between supervisor checks.
+    super::agent::current_desktop()?;
     unsafe {
         windows_sys::Win32::Foundation::SetLastError(0);
         if SendInput(1, &input, size_of::<INPUT>() as i32) != 1 {
