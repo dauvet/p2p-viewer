@@ -313,6 +313,51 @@ pub async fn run() -> Result<()> {
 }
 
 #[derive(Default)]
+struct NextFrame {
+    total: u64,
+    dropped: u64,
+}
+
+#[derive(Default)]
+struct IdrFollow {
+    previous_recovery: Option<bool>,
+    regular: NextFrame,
+    recovery: NextFrame,
+}
+
+impl IdrFollow {
+    // Classify by the preceding admitted IDR. The last IDR may have no successor.
+    fn record(&mut self, sent: bool, key: bool, recovery: bool) {
+        if let Some(previous) = self.previous_recovery {
+            let counter = if previous {
+                &mut self.recovery
+            } else {
+                &mut self.regular
+            };
+            counter.total += 1;
+            counter.dropped += u64::from(!sent);
+        }
+        self.previous_recovery = (sent && key).then_some(recovery);
+    }
+}
+
+#[test]
+fn count_only_immediate_successors_of_admitted_idrs() {
+    let mut stats = IdrFollow::default();
+    stats.record(true, true, false);
+    stats.record(false, false, false);
+    stats.record(false, true, true);
+    stats.record(true, true, true);
+    stats.record(true, false, false);
+    stats.record(false, false, false);
+    stats.record(true, true, true);
+    stats.record(false, true, true);
+    stats.record(true, true, true);
+    assert_eq!((stats.regular.dropped, stats.regular.total), (1, 1));
+    assert_eq!((stats.recovery.dropped, stats.recovery.total), (1, 2));
+}
+
+#[derive(Default)]
 struct DrainStats {
     attempts: u64,
     recovered: u64,
@@ -483,7 +528,12 @@ async fn capture(
     mut channel: Option<&mut Host>,
     refresh: &AtomicBool,
 ) -> Result<()> {
-    let adaptive = channel.as_ref().is_some_and(|ch| ch.trial.profile.long_gop);
+    // Keep diagnostic suites and other requested modes on their own GOP policies.
+    let adaptive = channel
+        .as_ref()
+        .map_or(session.is_some() && !hevc && fps == 60, |ch| {
+            ch.trial.profile.long_gop
+        });
     let mut encoder = Encoder::open(fps, hevc, source, adaptive)?;
     let fps = encoder.stats().fps;
     let capacity = session.map_or(0, Session::video_space);
@@ -500,7 +550,12 @@ async fn capture(
         default_trial.profile = core_net::live::tune::STREAM_PROFILE;
         // Keep the RV22 reference profiles unchanged.
         default_trial.profile.stable_rate = true;
-        println!("H.264 60 FPS | paced IDR | stable rate | paired input link on demand");
+        let gop = if adaptive {
+            "adaptive GOP"
+        } else {
+            "fixed GOP"
+        };
+        println!("H.264 60 FPS | paced IDR | {gop} | stable rate | paired input link on demand");
     }
     let trial = channel.as_ref().map_or(&default_trial, |ch| &ch.trial);
     let base = if hevc { 1 << 31 } else { trial.base };
@@ -510,8 +565,9 @@ async fn capture(
     let (mut backlog_drops, mut timeouts, mut partial, mut key_drops) = (0u64, 0u64, 0u64, 0u64);
     let (mut retry_keys, mut requested_keys) = (0u64, 0u64);
     let mut peak_backlog = 0;
-    let (mut reductions, mut increases, mut after_key) = (0u64, 0u64, 0u64);
-    let mut last_sent_key = false;
+    let (mut reductions, mut increases) = (0u64, 0u64);
+    let mut follow = IdrFollow::default();
+    let mut key_sizes = Vec::new();
     let mut rate = 25;
     let mut changed = Instant::now();
     let meter = Meter::start();
@@ -551,7 +607,8 @@ async fn capture(
         };
         let flags = flags(data, hevc)?;
         ensure!(!idr || flags & 1 != 0, "AMF did not emit requested IDR");
-        if idr && !times.is_empty() {
+        let recovery = idr && !times.is_empty();
+        if recovery {
             if retry {
                 retry_keys += 1;
             } else {
@@ -613,14 +670,19 @@ async fn capture(
                     }
                 }
             };
+            if paced_viewer {
+                let key = flags & 1 != 0;
+                if key && sent {
+                    key_sizes.push(data.len());
+                }
+                follow.record(sent, key, recovery);
+            }
             if !sent {
-                after_key += u64::from(last_sent_key);
                 drops += 1;
                 key_drops += u64::from(flags & 1);
                 idr = true;
                 retry = true;
             }
-            last_sent_key = sent && flags & 1 != 0;
             if trial.profile.stable_rate {
                 let next = pressure.update(rate, !sent, start.elapsed());
                 reductions += u64::from(next < rate);
@@ -663,7 +725,24 @@ async fn capture(
     );
     if session.is_some() {
         if paced_viewer {
+            let after_key = follow.regular.dropped + follow.recovery.dropped;
             println!("Rate changes | down {reductions} | up {increases} | drops immediately after sent IDR {after_key}");
+            println!(
+                "Next frame drops | startup/periodic {}/{} | recovery {}/{}",
+                follow.regular.dropped,
+                follow.regular.total,
+                follow.recovery.dropped,
+                follow.recovery.total
+            );
+            key_sizes.sort_unstable();
+            if let Some(max) = key_sizes.last() {
+                let n = key_sizes.len();
+                println!(
+                    "Sent IDR bytes p50/p95/max {}/{}/{max}",
+                    key_sizes[(n - 1) / 2],
+                    key_sizes[(n * 95).div_ceil(100) - 1]
+                );
+            }
             println!("Recheck timing | late before read {late_before_read} | late during read {} | max read {:.3} ms",
                 drain.expired - late_before_read, max_read.as_secs_f64()*1000.);
             println!("Backlog recheck | attempts {} | admitted {} | late {} | still queued {} | no slack {} | max wait {:.3} ms | total wait {:.3} ms",
@@ -820,7 +899,7 @@ fn isolated_drops_do_not_lower_rate() {
 fn adaptive_refresh_honors_recovery_and_extends_clean_runs() -> Result<()> {
     let mut encoder = Encoder::open(60, false, Source::Pattern1080, true)?;
     let mut keys = Vec::new();
-    for i in 0..270 {
+    for i in 0..630 {
         let (bytes, _) = encoder
             .next(i == 0 || i == 201, 25)?
             .context("missing test frame")?;
@@ -828,6 +907,6 @@ fn adaptive_refresh_honors_recovery_and_extends_clean_runs() -> Result<()> {
             keys.push(i);
         }
     }
-    assert_eq!(keys, [0, 60, 180, 201, 261]);
+    assert_eq!(keys, [0, 60, 180, 201, 261, 381, 621]);
     Ok(())
 }
