@@ -4,7 +4,7 @@ Run in an unlocked interactive Windows session with an active unrotated AMD disp
 
 ## Optional managed desktop session
 
-The existing `control 60 h264 600` command remains standalone. The `agent` command adds an SCM service gate and an unlocked-console check. Both commands require a new pairing for every session. With the test PIN, enter `allow` on the Windows console within 60 seconds after verifying the client address.
+The existing `control 60 h264 600` command remains standalone. The `agent` command adds an SCM service gate and an unlocked-console check. Both commands require a new pairing for every session. Standalone control grants access immediately after PIN pairing. Only agent mode with a test PIN requires typing "allow" within 60 seconds on Windows.
 
 Build from the repository root with `cargo build --release --locked -p win-host`. This builds both programs. Only install the optional service on a machine you administer. The service runs on demand as LocalService. It has no network listener, capture, keyboard access, account credentials or process launcher. The agent runs in the foreground as the signed-in non-elevated user and owns the QUIC connection.
 
@@ -30,6 +30,10 @@ For removal in elevated PowerShell, stop the service if running, then run `sc.ex
 In the Windows PowerShell session used to launch win-host, set $env:P2P_VIEWER_TEST_PEER to the Mac's current private IPv4 address in quotes. Enter 1 in the updated Mac viewer or client_cli. The host rejects other addresses before pairing. Only use on a trusted test network and verify the address before each session. A fixed PIN is public and the address can be reassigned. Fingerprint checks and the 60 s deadline remain active.
 
 Stop the host, run Remove-Item Env:P2P_VIEWER_TEST_PEER or close that PowerShell session, then restart win-host for random PINs. Invalid or non-private addresses fail startup. Loopback is allowed for local tests.
+
+## Windows input refusal
+
+If SendInput declines an event, the host keeps streaming video, drops the event and waits 250 ms before accepting fresh input. The host retries releases for previously held keys and buttons while connected. Return to the normal desktop and move the mouse to check recovery. Re-press any needed keys. A Win32 code of 0 means no error detail was supplied. Session expiry and protocol errors still stop control.
 
 ## Fullscreen and display transitions
 

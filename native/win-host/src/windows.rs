@@ -427,6 +427,9 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
     if let Some(peer) = test_peer {
         eprintln!("TEST ONLY | fixed PIN 1 | only {peer} allowed | clear P2P_VIEWER_TEST_PEER for random PIN");
     }
+    if mode == "control" && test_peer.is_some() {
+        eprintln!("TEST ONLY | pairing grants immediate desktop control without console confirmation. Verify the peer IP now.");
+    }
     let c = loop {
         let incoming = ep.accept().await.context("endpoint closed")?;
         if test_peer.is_some_and(|ip| incoming.remote_address().ip() != ip) {
@@ -454,7 +457,7 @@ pub(crate) async fn run(binding: Option<&agent::Binding>) -> Result<()> {
         );
         tokio::task::yield_now().await;
     }
-    if matches!(mode.as_str(), "control" | "agent") && test_peer.is_some() {
+    if mode == "agent" && test_peer.is_some() {
         println!("TEST PIN. Type allow on Windows to grant {addr} control of this desktop.");
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::spawn(move || {

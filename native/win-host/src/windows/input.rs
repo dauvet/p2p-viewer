@@ -3,6 +3,7 @@ use anyhow::{ensure, Result};
 use core_net::desktop::Action;
 use protocol::InputEvent;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -10,11 +11,30 @@ enum Press {
     Key(u16),
     Button(u8),
 }
+const BACKOFF: Duration = Duration::from_millis(250);
+
+#[derive(Debug)]
+struct Declined(&'static str, u32);
+impl std::fmt::Display for Declined {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "SendInput declined {} (Win32 {})", self.0, self.1)
+    }
+}
+impl std::error::Error for Declined {}
+
 fn send(input: INPUT) -> Result<()> {
-    ensure!(
-        unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) } == 1,
-        "Windows declined input"
-    );
+    unsafe {
+        windows_sys::Win32::Foundation::SetLastError(0);
+        if SendInput(1, &input, size_of::<INPUT>() as i32) != 1 {
+            let code = windows_sys::Win32::Foundation::GetLastError();
+            let kind = if input.r#type == INPUT_MOUSE {
+                "mouse"
+            } else {
+                "keyboard"
+            };
+            return Err(Declined(kind, code).into());
+        }
+    }
     Ok(())
 }
 fn mouse(flags: u32, x: i32, y: i32, data: u32) -> Result<()> {
@@ -73,6 +93,7 @@ struct Desktop {
     held: Vec<Press>,
     screen: HwStats,
     paused: bool,
+    blocked_until: Option<Instant>,
 }
 impl Desktop {
     fn position(&self, x: u16, y: u16) -> Result<()> {
@@ -100,14 +121,66 @@ impl Desktop {
         )
     }
     fn release(&mut self) -> Result<()> {
-        self.held.retain(|p| (self.inject)(*p, false).is_err());
-        ensure!(self.held.is_empty(), "could not release input");
-        Ok(())
+        let mut result = Ok(());
+        self.held.retain(|p| match (self.inject)(*p, false) {
+            Ok(()) => false,
+            Err(e) => {
+                if result.is_ok() || !e.is::<Declined>() {
+                    result = Err(e);
+                }
+                true
+            }
+        });
+        result
+    }
+    fn handle(&mut self, result: Result<()>) -> Result<()> {
+        match result {
+            Err(e) if e.is::<Declined>() => {
+                if self.blocked_until.is_none() {
+                    eprintln!(
+                        "{e} | video continues. Dropping input until Windows accepts new events."
+                    );
+                }
+                self.blocked_until = Some(Instant::now() + BACKOFF);
+                Ok(())
+            }
+            other => other,
+        }
+    }
+    fn release_held(&mut self) -> Result<()> {
+        let result = self.release();
+        self.handle(result)
     }
     fn apply(&mut self, a: Action) -> Result<()> {
-        if self.paused {
+        if a == Action::Release {
+            return self.release_held();
+        }
+        if self.paused || self.blocked_until.is_some_and(|t| Instant::now() < t) {
             return Ok(());
         }
+        // Never replay denied actions or start a new press before cleanup.
+        if self.blocked_until.is_some() {
+            self.release_held()?;
+            if !self.held.is_empty() {
+                return Ok(());
+            }
+            if matches!(
+                a,
+                Action::Event(
+                    InputEvent::Key { down: false, .. }
+                        | InputEvent::MouseButton { down: false, .. }
+                ) | Action::Button(_, false, ..)
+            ) {
+                return Ok(());
+            }
+        }
+        let result = self.inject_action(a);
+        if result.is_ok() && self.blocked_until.take().is_some() {
+            eprintln!("Windows accepted input again | control resumed");
+        }
+        self.handle(result)
+    }
+    fn inject_action(&mut self, a: Action) -> Result<()> {
         let (p, down) = match a {
             Action::Move(x, y) => return self.position(x, y),
             Action::Delta(dx, dy) => return mouse(MOUSEEVENTF_MOVE, dx.into(), dy.into(), 0),
@@ -122,7 +195,6 @@ impl Desktop {
             Action::Event(InputEvent::MouseWheel { delta }) => {
                 return mouse(MOUSEEVENTF_WHEEL, 0, 0, delta as u32)
             }
-            Action::Release => return self.release(),
             _ => anyhow::bail!("unexpected action"),
         };
         let held = self.held.contains(&p);
@@ -154,7 +226,7 @@ impl Gate {
     pub(super) fn pause(&self) -> Result<()> {
         let mut desktop = self.lock();
         desktop.paused = true;
-        desktop.release()
+        desktop.release_held()
     }
     pub(super) fn resume(&self, screen: HwStats) {
         let mut desktop = self.lock();
@@ -169,10 +241,25 @@ pub(super) fn start(s: Arc<Session>, screen: HwStats) -> Gate {
         held: vec![],
         screen,
         paused: false,
+        blocked_until: None,
     })));
     let input = gate.clone();
     tokio::spawn(async move {
+        // Retry only releases of previously accepted presses, even if the
+        // viewer loses focus and sends no further actions.
+        let cleanup = async {
+            loop {
+                tokio::time::sleep(BACKOFF).await;
+                let mut desktop = input.lock();
+                if desktop.blocked_until.is_some() && !desktop.held.is_empty() {
+                    if let Err(e) = desktop.release_held() {
+                        break e;
+                    }
+                }
+            }
+        };
         tokio::select! {
+            e = cleanup => eprintln!("Control cleanup stopped: {e}"),
             result=s.desktop_host(|a|input.lock().apply(a))=>{
                 if let Err(e)=result {if !s.disconnected(){eprintln!("Control stopped: {e}");}}
             }
@@ -189,6 +276,7 @@ fn disconnect_releases_repeated_key_once() {
     static RELEASES: AtomicUsize = AtomicUsize::new(0);
     let mut desktop = Desktop {
         paused: false,
+        blocked_until: None,
         screen: HwStats::default(),
         held: vec![],
         inject: |key, down| {
@@ -215,6 +303,7 @@ fn disconnect_releases_repeated_key_once() {
 fn capture_loss_releases_and_suppresses_input_until_remapped() {
     let gate = Gate(Arc::new(Mutex::new(Desktop {
         paused: false,
+        blocked_until: None,
         screen: HwStats::default(),
         held: vec![Press::Button(1)],
         inject: |p, down| {
@@ -239,6 +328,72 @@ fn capture_loss_releases_and_suppresses_input_until_remapped() {
     let desktop = gate.lock();
     assert!(!desktop.paused);
     assert_eq!(desktop.screen.right, 1920);
+}
+
+#[test]
+fn denied_input_is_discarded_and_fresh_input_recovers() {
+    let mut desktop = Desktop {
+        paused: false,
+        blocked_until: None,
+        screen: HwStats::default(),
+        held: vec![],
+        inject: |_, _| Err(Declined("keyboard", 0).into()),
+    };
+    let key = |scan_code, down| Action::Event(InputEvent::Key { scan_code, down });
+    desktop.apply(key(30, true)).unwrap();
+    assert!(desktop.blocked_until.is_some());
+    assert!(desktop.held.is_empty());
+    desktop.inject = |_, _| panic!("backoff should drop this event");
+    desktop.blocked_until = Some(Instant::now() + Duration::from_secs(30));
+    desktop.apply(key(31, true)).unwrap();
+    desktop.blocked_until = Some(Instant::now());
+    desktop.apply(key(30, false)).unwrap();
+    assert!(desktop.blocked_until.is_some());
+    desktop.inject = |p, _| {
+        assert!(p == Press::Key(32));
+        Ok(())
+    };
+    desktop.apply(key(32, true)).unwrap();
+    assert!(desktop.blocked_until.is_none());
+    assert!(desktop.held == [Press::Key(32)]);
+    desktop.apply(Action::Release).unwrap();
+    assert!(desktop.held.is_empty());
+    assert!(desktop.apply(Action::Heartbeat).is_err());
+}
+
+#[test]
+fn denied_release_survives_capture_pause_and_blocks_new_presses() {
+    let gate = Gate(Arc::new(Mutex::new(Desktop {
+        paused: false,
+        blocked_until: None,
+        screen: HwStats::default(),
+        held: vec![Press::Button(1), Press::Key(42)],
+        inject: |p, down| {
+            assert!(!down);
+            if p == Press::Button(1) {
+                return Err(Declined("mouse", 5).into());
+            }
+            Ok(())
+        },
+    })));
+    gate.pause().unwrap();
+    gate.resume(HwStats::default());
+    let mut desktop = gate.lock();
+    assert!(desktop.held == [Press::Button(1)]);
+    desktop.blocked_until = Some(Instant::now());
+    desktop
+        .apply(Action::Event(InputEvent::Key {
+            scan_code: 30,
+            down: true,
+        }))
+        .unwrap();
+    assert!(desktop.held == [Press::Button(1)]);
+    desktop.inject = |p, down| {
+        assert!(!down && p == Press::Button(1));
+        Ok(())
+    };
+    desktop.release_held().unwrap();
+    assert!(desktop.held.is_empty());
 }
 
 #[test]

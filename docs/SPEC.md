@@ -344,6 +344,7 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [x] Separate PIN pairing, Windows test approval and first confirmed Metal presentation. Keep Compare and control hidden during startup. Request up to three IDRs after RC04 while waiting for the first presentation.
 - [x] Handle DXGI_ERROR_ACCESS_LOST in desktop streaming. Pause input, rebuild DXGI and AMF on the same adapter/output, refresh geometry and resume after sending an IDR. Synthetic QUIC loopback switched 1080p to 1440p at frame 45 following two simulated reopen failures. The FFI received 312/312 H.264 frames and 311/311 HEVC frames across the respective 6 s sessions.
 - [x] Check ReleaseFrame and recover from DXGI_ERROR_INVALID_CALL or DXGI_ERROR_ACCESS_LOST during acquisition or release. Verified with simulated failures over paired H.264 and HEVC streams.
+- [x] Grant standalone control after pairing with the configured test peer. Keep the agent test prompt. Preserve video on SendInput refusal, discard denied actions and retry pending releases.
 - [ ] Verify the fullscreen transition on the physical Windows desktop and Mac. The automated environment denied desktop duplication (0x80070005), so live recovery is still unverified.
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.
 - [x] macOS: Implement `CGEventTap` (intercept system shortcuts, Mac/Win keymap modes, relative mouse lock).

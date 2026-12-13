@@ -31,7 +31,7 @@ The launcher starts the exact built app with `--request-accessibility`. The view
 
 ## Desktop control
 
-On a trusted LAN, start `.\target\release\win-host.exe control 60 h264 600` as the normal Windows user. Only this mode grants the paired viewer keyboard and pointer access. Use a random PIN for normal sessions. With P2P_VIEWER_TEST_PEER set, verify the displayed client address and type `allow` in the host console after pairing to authorize that single test session. Do not run the host elevated.
+On a trusted LAN, start `.\target\release\win-host.exe control 60 h264 600` as the normal Windows user. Only this mode grants the paired viewer keyboard and pointer access. Use a random PIN for normal sessions. With P2P_VIEWER_TEST_PEER set, verify the Mac IP before starting control. Pairing with PIN 1 immediately grants control to that address. Do not run the host elevated.
 
 Once video is visible, release all modifiers and click the keyboard icon. The viewer hides its controls and displays a banner. Escape or switching away returns control to the Mac. Click the icon to re-enable it. Command maps to Ctrl, Control to the Windows key and Option to Alt. Keyboard positions follow the Windows layout. IME text, elevated apps and the secure desktop are outside this milestone. Pointer coordinates refer to the shared output. Keyboard events go to the foreground Windows application, which may be on a different monitor.
 
