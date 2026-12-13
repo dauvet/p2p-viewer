@@ -144,6 +144,15 @@ pub async fn connect_on(
     Ok((ep, Session { conn: c, limit }))
 }
 
+/// Recognize our peer's explicit end marker only after pairing.
+pub fn is_stream_end(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<quinn::ConnectionError>(),
+        Some(quinn::ConnectionError::ApplicationClosed(close))
+            if close.error_code.into_inner() == 0 && close.reason.as_ref() == b"done"
+    )
+}
+
 impl Session {
     pub fn video_space(&self) -> usize {
         self.conn.datagram_send_buffer_space()

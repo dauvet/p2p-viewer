@@ -150,7 +150,10 @@ pub unsafe extern "C" fn pv_view(address: *const c_char, cb: PvCallbacks) -> *mu
                 let frame = tokio::select! {
                     biased;
                     _ = &mut cancel => break,
-                    result = session.recv_video(&mut state) => result?,
+                    result = session.recv_video(&mut state) => match result {
+                        Err(error) if core_net::is_stream_end(&error) => break,
+                        other => other?,
+                    },
                 };
                 let initial = std::mem::take(&mut first_frame);
                 if next != Some(frame.id) && frame.flags & 1 == 0 {

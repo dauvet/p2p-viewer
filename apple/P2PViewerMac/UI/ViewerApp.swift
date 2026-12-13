@@ -91,7 +91,8 @@ private struct ViewerScreen: View {
                         Text(report).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                     }
                     if !status.isEmpty {
-                        Text(status).foregroundStyle(.orange).textSelection(.enabled)
+                        Text(status).foregroundStyle(status == "Stream ended" ? Color.secondary : Color.orange)
+                            .textSelection(.enabled)
                     }
                 }
                 .padding(30).frame(width: 530, alignment: .leading)
@@ -194,6 +195,13 @@ private struct ViewerScreen: View {
             verified = !first
             pinFocused = true
         }, paired: {
+            // Select the profile once, on the display hosting this session.
+            if let surface = viewer, (surface.window?.screen?.maximumFramesPerSecond ?? 0) >= 120 {
+                fast = true
+                vsync = false
+                surface.synchronizedDisplay = false
+                surface.highRefresh = true
+            }
             playing = true
         }, stats: { line in
             stats = line

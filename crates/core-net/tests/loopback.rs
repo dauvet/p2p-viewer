@@ -18,7 +18,7 @@ async fn run(simulated: bool) -> Result<()> {
     let (server, hash, diagnostic) = benchmark::host(dir.path(), 0)?;
     let diagnostic = std::sync::Arc::new(diagnostic);
     let addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr()?.port()));
-    for attempt in 0..3 {
+    for attempt in 0..4 {
         let (tx, rx) = std::sync::mpsc::channel();
         let ep = server.clone();
         let task = tokio::spawn(async move {
@@ -48,6 +48,18 @@ async fn run(simulated: bool) -> Result<()> {
         }
         let (ep, client) = result?;
         let host = remote?;
+        if attempt == 3 {
+            host.close();
+            let error = client
+                .recv_video(&mut video::Depacketizer::default())
+                .await
+                .unwrap_err();
+            assert!(core_net::is_stream_end(&error));
+            assert!(!core_net::is_stream_end(&anyhow::anyhow!(
+                "closed by peer: done (code 0)"
+            )));
+            continue;
+        }
         let key = InputEvent::Key {
             scan_code: 42,
             down: false,
