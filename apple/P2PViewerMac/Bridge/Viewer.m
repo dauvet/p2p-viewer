@@ -47,7 +47,7 @@ static bool stopped(void *context) {
 static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t frameID, uint8_t flags) {
     @autoreleasepool {
         PVViewer *viewer = (__bridge PVViewer *)context;
-        BOOL ok = [viewer.decoder consume:data length:length flags:flags];
+        BOOL ok = [viewer.decoder consume:data length:length flags:flags frameID:frameID];
         NSString *stats = [viewer.decoder statistics];
         if (stats) dispatch_async(dispatch_get_main_queue(), ^{
             if (!viewer.cancelled) viewer.statsBlock(stats);
@@ -76,6 +76,14 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
     layer.displaySyncEnabled = YES;
     layer.maximumDrawableCount = 3;
     return layer;
+}
+
+- (BOOL)synchronizedDisplay {
+    return ((CAMetalLayer *)self.layer).displaySyncEnabled;
+}
+
+- (void)setSynchronizedDisplay:(BOOL)enabled {
+    ((CAMetalLayer *)self.layer).displaySyncEnabled = enabled;
 }
 
 - (void)layout {

@@ -297,6 +297,7 @@ Lag-63 Pearson correlations of per-second counts of RTT >=20 ms were -0.020 (lon
 - [x] Create SwiftUI Xcode project bridging `core-ffi`.
 - [x] Implement `VTDecompressionSession` (RealTime) -> `CVPixelBuffer` -> `CVMetalTextureCache` -> `CAMetalLayer` (YCbCr to RGB Metal shader).
 - [x] Windows FFI loopback with real AMF H.264 and HEVC, PIN pairing and forced decoder refresh.
+- [x] Confirm live Windows desktop on physical Mac with H.264 at 2560x1440 source resolution. One HUD sample showed 32.7 FPS, 2.50 ms decode and 27.00 ms callback-to-display. Sustained FPS remains unverified.
 - [ ] Verify [native viewer](../apple/P2PViewerMac/README.md) on Mac hardware, including presentation rate and external latency measurement.
 - **DoD:** macOS displays live Windows screen at 60/120fps with < 12ms glass-to-glass latency.
 

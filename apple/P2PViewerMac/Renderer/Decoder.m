@@ -27,6 +27,11 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     CMVideoFormatDescriptionRef _format;
     BOOL _hevc;
     unsigned _frames, _presented, _skipped, _errors;
+    BOOL _started;
+    uint32_t _lastID;
+    uint64_t _gaps;
+    unsigned _received, _draws, _submitted;
+    double _waitTime, _afterCommit;
     double _since, _decodeTime, _presentTime, _bytes;
 }
 
@@ -50,7 +55,6 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     desc.colorAttachments[0].pixelFormat = layer.pixelFormat;
     _pipeline = [layer.device newRenderPipelineStateWithDescriptor:desc error:&error];
     if (!_pipeline) _failure = error.localizedDescription ?: @"Metal pipeline creation failed";
-    _since = CACurrentMediaTime();
     return self;
 }
 
@@ -122,7 +126,10 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     }
     // Decode every dependency but never build an unbounded presentation queue.
     if (dispatch_semaphore_wait(_slots, DISPATCH_TIME_NOW)) { _skipped++; return; }
+    double before = CACurrentMediaTime();
     id<CAMetalDrawable> drawable = [_layer nextDrawable];
+    _waitTime += CACurrentMediaTime() - before;
+    _draws++;
     if (!drawable) {
         dispatch_semaphore_signal(_slots);
         _skipped++;
@@ -166,10 +173,13 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
         CVPixelBufferRelease(image);
         dispatch_semaphore_signal(slots);
     }];
+    double submitted = CACurrentMediaTime();
+    _submitted++;
     [drawable addPresentedHandler:^(id<MTLDrawable> displayed) {
-        if (displayed.presentedTime >= start) {
+        if (displayed.presentedTime >= submitted) {
             @synchronized (self) {
                 self->_presented++;
+                self->_afterCommit += displayed.presentedTime - submitted;
                 self->_presentTime += displayed.presentedTime - start;
             }
         }
@@ -178,8 +188,18 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     [buffer commit];
 }
 
-- (BOOL)consume:(const uint8_t *)data length:(size_t)length flags:(uint8_t)flags {
+- (BOOL)consume:(const uint8_t *)data length:(size_t)length flags:(uint8_t)flags frameID:(uint32_t)frameID {
     double start = CACurrentMediaTime();
+    // Start at the first access unit. Pairing time must not dilute the first FPS sample.
+    if (!_started) {
+        _since = start;
+        _started = YES;
+    } else {
+        uint32_t delta = frameID - _lastID;
+        if (delta > 1 && delta < 0x80000000u) _gaps += delta - 1;
+    }
+    _lastID = frameID;
+    _received++;
     BOOL hevc = (flags & 2) != 0;
     if (((flags & 1) && ![self configure:data length:length hevc:hevc]) || !_session || _hevc != hevc) {
         pv_frame_free(data, length);
@@ -229,13 +249,18 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     double now = CACurrentMediaTime(), dt = now - _since;
     if (dt < 1 || !_frames) return nil;
     @synchronized (self) {
+        NSString *present = _presented ? [NSString stringWithFormat:@"%.2f", _afterCommit*1000/_presented] : @"-";
+        NSString *total = _presented ? [NSString stringWithFormat:@"%.2f", _presentTime*1000/_presented] : @"-";
         NSString *line = [NSString stringWithFormat:
-            @"%@   %.1f fps shown   %.1f Mbps   decode %.2f ms   Mac to screen %@   skipped %u",
-            _hevc ? @"HEVC" : @"H.264", _presented/dt, _bytes*8e-6/dt, _decodeTime*1000/_frames,
-            _presented ? [NSString stringWithFormat:@"%.2f ms", _presentTime*1000/_presented] : @"—", _skipped];
+            @"%@  %.1f Mbps  FPS in %.1f  decoded %.1f  sent %.1f  shown %.1f\n"
+             "ms  decode %.2f  drawable %.2f  present %@  Mac total %@\n"
+             "ID gaps %llu  render skips %u",
+            _hevc ? @"HEVC" : @"H.264", _bytes*8e-6/dt, _received/dt, _frames/dt,
+            _submitted/dt, _presented/dt, _decodeTime*1000/_frames,
+            _draws ? _waitTime*1000/_draws : 0, present, total, (unsigned long long)_gaps, _skipped];
         _since = now;
-        _presented = _frames = 0;
-        _decodeTime = _presentTime = _bytes = 0;
+        _received = _draws = _submitted = _presented = _frames = 0;
+        _afterCommit = _waitTime = _decodeTime = _presentTime = _bytes = 0;
         return line;
     }
 }

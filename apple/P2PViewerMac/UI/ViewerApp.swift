@@ -29,6 +29,7 @@ private struct ViewerScreen: View {
     @State private var verified = false
     @State private var pin = ""
     @State private var status = ""
+    @State private var vsync = true
     @State private var hud = true
     @State private var stats = ""
     @FocusState private var pinFocused: Bool
@@ -46,9 +47,14 @@ private struct ViewerScreen: View {
                     HStack {
                         if hud {
                             Text(stats).font(.system(.caption, design: .monospaced))
-                                .monospacedDigit().padding(10).background(.black.opacity(0.74), in: Capsule())
+                                .monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                                .padding(10).background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
                         }
                         Spacer()
+                        Button(vsync ? "VSync on" : "VSync off") {
+                            vsync.toggle()
+                            viewer?.synchronizedDisplay = vsync
+                        }.help("Toggle display synchronization. Off may cause tearing.").keyboardShortcut("y")
                         Button { hud.toggle() } label: { Image(systemName: "gauge.with.dots.needle.50percent") }
                             .help("Toggle statistics").keyboardShortcut("i")
                         Button { viewer?.window?.toggleFullScreen(nil) } label: {
@@ -159,6 +165,7 @@ private struct ViewerScreen: View {
         guard viewer == nil, !address.isEmpty else { return }
         endpoint = address.contains(":") ? address : address + ":45321"
         status = ""
+        vsync = true
         stats = "Waiting for video…"
         let surface = PVViewer(frame: .zero)
         viewer = surface

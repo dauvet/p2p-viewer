@@ -12,6 +12,7 @@ NS_SWIFT_UI_ACTOR
         stats:(void (^)(NSString *))stats
         ended:(void (^)(NSString *))ended;
 - (void)submit:(NSString *)digits;
+@property(nonatomic) BOOL synchronizedDisplay;
 - (void)stop;
 @end
 
