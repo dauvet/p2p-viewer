@@ -30,6 +30,9 @@ private struct ViewerScreen: View {
     @State private var pin = ""
     @State private var status = ""
     @State private var vsync = true
+    @State private var fast = false
+    @State private var trial: Task<Void, Never>?
+    @State private var report = ""
     @State private var hud = true
     @State private var stats = ""
     @FocusState private var pinFocused: Bool
@@ -51,16 +54,28 @@ private struct ViewerScreen: View {
                                 .padding(10).background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
                         }
                         Spacer()
+                        Button(trial == nil ? "Compare" : "Stop test") {
+                            if trial != nil { trial?.cancel() } else { compare() }
+                        }.keyboardShortcut("b")
+                        Button(fast ? "High" : "Auto") {
+                            fast.toggle()
+                            viewer?.highRefresh = fast
+                        }.disabled(trial != nil).help("Request up to 120 display callbacks per second")
                         Button(vsync ? "VSync on" : "VSync off") {
                             vsync.toggle()
                             viewer?.synchronizedDisplay = vsync
-                        }.help("Toggle display synchronization. Off may cause tearing.").keyboardShortcut("y")
+                        }.disabled(trial != nil).help("Toggle display synchronization. Off may cause tearing.").keyboardShortcut("y")
                         Button { hud.toggle() } label: { Image(systemName: "gauge.with.dots.needle.50percent") }
                             .help("Toggle statistics").keyboardShortcut("i")
                         Button { viewer?.window?.toggleFullScreen(nil) } label: {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                         }.help("Full screen")
                         Button("Disconnect") { disconnect() }.keyboardShortcut("d")
+                    }
+                    if !report.isEmpty {
+                        Text(report).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).padding(10)
+                            .background(.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
                     }
                     Spacer()
                 }.padding()
@@ -72,6 +87,9 @@ private struct ViewerScreen: View {
                     Label("P2P Viewer", systemImage: "display.2")
                         .font(.system(size: 27, weight: .semibold)).foregroundStyle(accent)
                     if viewer == nil { browser } else { pairing }
+                    if !report.isEmpty {
+                        Text(report).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    }
                     if !status.isEmpty {
                         Text(status).foregroundStyle(.orange).textSelection(.enabled)
                     }
@@ -165,6 +183,8 @@ private struct ViewerScreen: View {
         guard viewer == nil, !address.isEmpty else { return }
         endpoint = address.contains(":") ? address : address + ":45321"
         status = ""
+        report = ""
+        fast = false
         vsync = true
         stats = "Waiting for video…"
         let surface = PVViewer(frame: .zero)
@@ -191,7 +211,48 @@ private struct ViewerScreen: View {
         verified = false
     }
 
+    private func compare() {
+        guard let surface = viewer, playing, trial == nil else { return }
+        let original = (vsync, fast)
+        trial = Task { @MainActor in
+            defer {
+                if viewer === surface {
+                    (vsync, fast) = original
+                    surface.synchronizedDisplay = vsync
+                    surface.highRefresh = fast
+                    trial = nil
+                }
+            }
+            var rows = "VSync / refresh    Shown       Mac p50 / p95\n"
+            for (sync, high) in [(true,false), (false,false), (false,true), (true,true)] {
+                guard !Task.isCancelled, viewer === surface else { return }
+                vsync = sync
+                fast = high
+                surface.synchronizedDisplay = sync
+                surface.highRefresh = high
+                let mode = (sync ? "On  " : "Off ") + (high ? "High" : "Auto")
+                report = rows + mode + "   Warming up…"
+                do {
+                    try await Task.sleep(for: .seconds(2))
+                    report = rows + mode + "   Measuring…"
+                    surface.beginTrial()
+                    // Allow late presentation callbacks to drain after the 12 s window.
+                    try await Task.sleep(for: .milliseconds(12300))
+                } catch {
+                    _ = surface.finishTrial()
+                    if viewer === surface { report = rows + "Stopped" }
+                    return
+                }
+                rows += mode + "        " + surface.finishTrial() + "\n"
+                report = rows
+            }
+        }
+    }
+
     private func disconnect() {
+        if trial != nil { report += "\nInterrupted" }
+        trial?.cancel()
+        trial = nil
         viewer?.stop()
         viewer = nil
         playing = false

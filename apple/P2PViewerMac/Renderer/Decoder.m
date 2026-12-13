@@ -28,6 +28,8 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     BOOL _hevc;
     unsigned _frames, _presented, _skipped, _errors;
     BOOL _started;
+    double _trialStart;
+    NSMutableArray<NSNumber *> *_trialTimes;
     uint32_t _lastID;
     uint64_t _gaps;
     unsigned _received, _draws, _submitted;
@@ -179,6 +181,11 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
         if (displayed.presentedTime >= submitted) {
             @synchronized (self) {
                 self->_presented++;
+                // Attribute presentations by display time, not callback delivery time.
+                if (self->_trialTimes && displayed.presentedTime >= self->_trialStart &&
+                    displayed.presentedTime < self->_trialStart + 12) {
+                    [self->_trialTimes addObject:@((displayed.presentedTime - start) * 1000)];
+                }
                 self->_afterCommit += displayed.presentedTime - submitted;
                 self->_presentTime += displayed.presentedTime - start;
             }
@@ -243,6 +250,26 @@ static CVMetalTextureRef plane(CVMetalTextureCacheRef cache, CVPixelBufferRef im
     _bytes += length;
     _frames++;
     return YES;
+}
+
+- (void)beginTrial {
+    @synchronized (self) {
+        _trialStart = CACurrentMediaTime();
+        _trialTimes = [NSMutableArray arrayWithCapacity:1440];
+    }
+}
+
+- (NSString *)finishTrial {
+    NSArray<NSNumber *> *times;
+    @synchronized (self) {
+        times = _trialTimes;
+        _trialTimes = nil;
+    }
+    NSUInteger n = times.count;
+    if (!n) return @"No presentations";
+    times = [times sortedArrayUsingSelector:@selector(compare:)];
+    return [NSString stringWithFormat:@"%5.1f FPS   %6.2f / %6.2f ms   n=%lu",
+        n / 12.0, times[(n-1)/2].doubleValue, times[(95*n-1)/100].doubleValue, (unsigned long)n];
 }
 
 - (NSString *)statistics {

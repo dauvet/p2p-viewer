@@ -298,6 +298,8 @@ Lag-63 Pearson correlations of per-second counts of RTT >=20 ms were -0.020 (lon
 - [x] Implement `VTDecompressionSession` (RealTime) -> `CVPixelBuffer` -> `CVMetalTextureCache` -> `CAMetalLayer` (YCbCr to RGB Metal shader).
 - [x] Windows FFI loopback with real AMF H.264 and HEVC, PIN pairing and forced decoder refresh.
 - [x] Confirm live Windows desktop on physical Mac with H.264 at 2560x1440 source resolution. One HUD sample showed 32.7 FPS, 2.50 ms decode and 27.00 ms callback-to-display. Sustained FPS remains unverified.
+- [x] Record M5 internal ProMotion H.264 pattern snapshots. With VSync on/off, Mac total was 24.67/17.75 ms and presentation was 22.37/15.52 ms at approximately 60 FPS. These individual HUD windows do not establish sustained latency or panel refresh.
+- [ ] Compare VSync and display-link preference over fixed windows on the same Mac.
 - [ ] Verify [native viewer](../apple/P2PViewerMac/README.md) on Mac hardware, including presentation rate and external latency measurement.
 - **DoD:** macOS displays live Windows screen at 60/120fps with < 12ms glass-to-glass latency.
 

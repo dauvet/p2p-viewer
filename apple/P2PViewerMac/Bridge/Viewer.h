@@ -13,6 +13,9 @@ NS_SWIFT_UI_ACTOR
         ended:(void (^)(NSString *))ended;
 - (void)submit:(NSString *)digits;
 @property(nonatomic) BOOL synchronizedDisplay;
+@property(nonatomic) BOOL highRefresh;
+- (void)beginTrial;
+- (NSString *)finishTrial;
 - (void)stop;
 @end
 

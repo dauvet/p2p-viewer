@@ -2,6 +2,7 @@
 #import "../Renderer/Decoder.h"
 #import "core_ffi.h"
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 
 @interface PVViewer ()
 @property(atomic) BOOL cancelled;
@@ -10,7 +11,10 @@
 @property(nonatomic, copy) void (^pairedBlock)(void);
 @property(nonatomic, copy) void (^statsBlock)(NSString *);
 @property(nonatomic, strong) dispatch_semaphore_t answer;
-@property(nonatomic, strong) PVDecoder *decoder;
+@property(atomic, strong) PVDecoder *decoder;
+@property(nonatomic, strong) CADisplayLink *refreshLink;
+@property(nonatomic) NSUInteger trialTicks;
+@property(nonatomic) double trialStart;
 @end
 
 static void found(void *context, const char *name, const char *addr) {
@@ -86,6 +90,38 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
     ((CAMetalLayer *)self.layer).displaySyncEnabled = enabled;
 }
 
+// A refresh preference only. Never delay incoming video until a display tick.
+- (BOOL)highRefresh { return self.refreshLink != nil; }
+
+- (void)setHighRefresh:(BOOL)enabled {
+    [self.refreshLink invalidate];
+    self.refreshLink = nil;
+    if (!enabled || self.cancelled) return;
+    CADisplayLink *link = [self displayLinkWithTarget:self selector:@selector(refreshTick:)];
+    float rate = MIN(120, MAX(60, self.window.screen.maximumFramesPerSecond));
+    link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    self.refreshLink = link;
+}
+
+- (void)refreshTick:(CADisplayLink *)link {
+    if (self.trialStart && link.timestamp >= self.trialStart && link.timestamp < self.trialStart + 12)
+        self.trialTicks++;
+}
+
+- (void)beginTrial {
+    self.trialTicks = 0;
+    self.trialStart = CACurrentMediaTime();
+    [self.decoder beginTrial];
+}
+
+- (NSString *)finishTrial {
+    self.trialStart = 0;
+    NSString *result = [self.decoder finishTrial] ?: @"Disconnected";
+    if (!self.refreshLink) return result;
+    return [result stringByAppendingFormat:@"   link %.1f/s", self.trialTicks / 12.0];
+}
+
 - (void)layout {
     [super layout];
     CGSize size = [self convertSizeToBacking:self.bounds.size];
@@ -127,6 +163,7 @@ static bool frame(void *context, const uint8_t *data, uintptr_t length, uint32_t
 }
 
 - (void)stop {
+    self.highRefresh = NO;
     self.cancelled = YES;
     if (self.answer) dispatch_semaphore_signal(self.answer);
 }
