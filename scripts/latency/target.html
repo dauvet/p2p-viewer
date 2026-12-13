@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>P2P Viewer | Display timing</title>
+<style>
+body { margin:0; background:#20262e; color:#eee; text-align:center; font:2vw system-ui }
+header,footer { height:35vh; display:grid; align-content:center; justify-items:center; gap:2vh }
+section { display:flex; margin:auto; width:90vw; height:30vh; background:black }
+i { flex:1; position:relative }
+i:first-child::after, i:last-child::after {
+    content:""; position:absolute; left:50%; top:-3vh; height:36vh;
+    width:3px; background:linear-gradient(#82ead6 8%, transparent 8% 92%, #82ead6 92%)
+}
+button { font:inherit; padding:.4em 1em; border:none; border-radius:.4em; background:#82ead6 }
+small { color:#b8c8d8 }
+</style>
+<header>P2P Viewer · Display timing
+<small>Keep both displays in the same camera shot. Lock focus and exposure.</small></header>
+<section aria-label="Optical time code"></section>
+<footer>
+<button>Start 255 transitions</button>
+<small>Begin recording before Start. Keep this tab visible.</small>
+</footer>
+<script>
+const strip = document.querySelector("section");
+const button = document.querySelector("button");
+const bars = Array.from({length:18}, () => strip.appendChild(document.createElement("i")));
+function show(id) {
+    // Interleave each bit with its inverse to maintain constant brightness.
+    const code = (id * 101) & 255;
+    const bits = [0];
+    for (let b = 7; b >= 0; --b) {
+        const value = (code >> b) & 1;
+        bits.push(value, 1 - value);
+    }
+    bits.push(1);
+    bits.forEach((bit, i) => bars[i].style.background = bit ? "white" : "black");
+}
+show(0);
+button.onclick = () => {
+    button.disabled = true;
+    let id = 0, last = -Infinity;
+    function tick(now) {
+        if (now - last >= 149) {
+            show(++id);
+            button.textContent = "Transition " + id + " / 255";
+            last = now;
+        }
+        if (id < 255) requestAnimationFrame(tick);
+        else button.textContent = "Done · Stop recording and reload to repeat";
+    }
+    requestAnimationFrame(tick);
+};
+</script>
+</html>

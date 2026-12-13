@@ -331,6 +331,7 @@ The measurements start at the Mac compressed-frame callback. They exclude host a
 
 - [x] Automatically summarize confirmed Metal presentations and Mac-only p50/p95 after each session. Cover 60/120 Hz samples, out-of-order callbacks and overflow in CI.
 - [x] Smoke-test the 1080p 120 FPS synthetic sender through QUIC loopback to the compressed FFI callback on Windows. In separate 6 s runs, H.264 delivered 720/720 frames and HEVC 718/718 with zero sender drops and one requested IDR per run. This excludes Wi-Fi, decoding and display.
+- [x] Add an [offline camera timing tool](../scripts/latency/README.md) and verify pairing across missing transitions with a known synthetic offset. Physical latency remains unmeasured.
 - [ ] Verify [native viewer](../apple/P2PViewerMac/README.md) on Mac hardware, including presentation rate and external latency measurement.
 - **DoD:** macOS displays live Windows screen at 60/120fps with < 12ms glass-to-glass latency.
 
