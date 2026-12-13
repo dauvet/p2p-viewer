@@ -10,7 +10,9 @@ Stop the host, run Remove-Item Env:P2P_VIEWER_TEST_PEER or close that PowerShell
 
 ## Local verification
 
-From the repository root in PowerShell, run the following while a high-motion video or animation fills the first active AMD output. Use a 120 Hz or faster display and source for the 120 FPS run. When DXGI reports a refresh rate, capture and AMF use the lower of requested FPS and rounded Hz. Cursor-only events are counted and released without encoding. A static desktop generates fewer DXGI events. The host does not repeat old frames to inflate FPS.
+From the repository root in PowerShell, run the following while a high-motion video or animation fills the first active AMD output. Use a 120 Hz or faster display and source for the 120 FPS run. When DXGI reports a refresh rate, capture and AMF use the lower of requested FPS and rounded Hz. Cursor-only events are counted and released without encoding. For desktop serve at effective H.264 60 FPS, the host polls again for desktop changes using only the whole milliseconds remaining in the original acquisition window. Multiple cursor events can share one slot. Pending IDR requests survive these events. Benchmarks retain the single-poll policy.
+
+The DXGI cursor slots line counts affected slots and breaks them down into an encoded desktop update, a timeout or an exhausted acquisition budget. Timeout after cursor is already included in DXGI timeouts. For completed runs, account for slots with encoded frames + all timeouts + budget exhausted + scheduler skips. Do not add pointer-only events or sender drops. A static desktop generates fewer DXGI events. The host does not repeat old frames to inflate FPS.
 
 ~~~powershell
 .\scripts\build-win.ps1

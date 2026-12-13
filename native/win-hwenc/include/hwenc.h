@@ -12,8 +12,8 @@ typedef struct HwStats {
     uint32_t width, height, fps, pointer_only, merged, timeouts;
 } HwStats;
 HwStats hw_stats(const HwEncContext*);
-// 0 means unchanged desktop, -1 means error. Compressed bytes valid until next call.
-int hw_next(HwEncContext*, int idr, uint32_t mbps, const uint8_t** data, uint32_t* len, uint32_t* encode_us);
+// 2 means pointer only (lease released), 1 encoded, 0 timeout, -1 error. Compressed bytes valid until next call.
+int hw_next(HwEncContext*, int idr, uint32_t mbps, uint32_t wait_ms, const uint8_t** data, uint32_t* len, uint32_t* encode_us);
 void hw_close(HwEncContext*);
 #ifdef __cplusplus
 }

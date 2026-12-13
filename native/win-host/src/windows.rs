@@ -28,6 +28,7 @@ extern "C" {
         ctx: *mut c_void,
         idr: i32,
         mbps: u32,
+        wait_ms: u32,
         data: *mut *const u8,
         len: *mut u32,
         us: *mut u32,
@@ -58,7 +59,101 @@ struct HwStats {
 // A rate-control hint for complete AVC access units, not a packet or buffer limit.
 const VIEWER_AU_BYTES: u32 = 192 * 1024;
 
-struct Encoder(*mut c_void);
+struct Encoder {
+    ctx: *mut c_void,
+    wait_ms: u32,
+    retry_pointer: bool,
+    cursor: CursorSlots,
+}
+
+#[derive(Default)]
+struct CursorSlots {
+    affected: u64,
+    encoded: u64,
+    timeout: u64,
+    exhausted: u64,
+}
+
+impl CursorSlots {
+    // DXGI releases each pointer-only lease before returning status 2.
+    // Keep the original deadline even if several cursor events arrive.
+    fn acquire(
+        &mut self,
+        budget_ms: u32,
+        mut poll: impl FnMut(u32) -> i32,
+        elapsed: impl Fn() -> Duration,
+    ) -> i32 {
+        let mut status = poll(budget_ms);
+        if status != 2 {
+            return status;
+        }
+        self.affected += 1;
+        let budget = Duration::from_millis(budget_ms.into());
+        while status == 2 {
+            let remaining = budget.saturating_sub(elapsed()).as_millis() as u32;
+            if remaining == 0 {
+                self.exhausted += 1;
+                return 0;
+            }
+            status = poll(remaining);
+        }
+        match status {
+            1 => self.encoded += 1,
+            0 => self.timeout += 1,
+            _ => {}
+        }
+        status
+    }
+}
+
+#[test]
+fn cursor_events_share_one_acquisition_deadline() {
+    use std::cell::Cell;
+    let mut slots = CursorSlots::default();
+    let clock = Cell::new(0);
+    let mut waits = vec![];
+    let status = slots.acquire(
+        16,
+        |ms| {
+            waits.push(ms);
+            clock.set(clock.get() + 3500);
+            if waits.len() == 3 {
+                1
+            } else {
+                2
+            }
+        },
+        || Duration::from_micros(clock.get()),
+    );
+    assert_eq!(status, 1);
+    assert_eq!(waits, [16, 12, 9]);
+    assert_eq!((slots.affected, slots.encoded), (1, 1));
+}
+
+#[test]
+fn cursor_retry_preserves_timeout_error_and_exhaustion() {
+    let mut slots = CursorSlots::default();
+    for result in [0, -1] {
+        let mut events = [2, result].into_iter();
+        assert_eq!(
+            slots.acquire(16, |_| events.next().unwrap(), || Duration::from_millis(2)),
+            result
+        );
+    }
+    assert_eq!(
+        slots.acquire(
+            16,
+            |ms| {
+                assert_eq!(ms, 16);
+                2
+            },
+            || Duration::from_micros(15500)
+        ),
+        0
+    );
+    assert_eq!(slots.acquire(16, |_| 0, || panic!("no retry")), 0);
+    assert_eq!((slots.affected, slots.timeout, slots.exhausted), (3, 1, 1));
+}
 fn error() -> anyhow::Error {
     // Native diagnostics live in a NUL-terminated thread-local buffer.
     anyhow::anyhow!(
@@ -69,7 +164,7 @@ fn error() -> anyhow::Error {
 impl Encoder {
     fn stats(&self) -> HwStats {
         // The context is owned by this encoder and remains on the calling thread.
-        unsafe { hw_stats(self.0) }
+        unsafe { hw_stats(self.ctx) }
     }
     fn open(fps: u32, hevc: bool, source: Source, adaptive: bool, au_bytes: u32) -> Result<Self> {
         let ctx = unsafe {
@@ -85,24 +180,48 @@ impl Encoder {
         if ctx.is_null() {
             return Err(error());
         }
-        Ok(Self(ctx))
+        // Use the actual display-capped FPS selected during native initialization.
+        let actual = unsafe { hw_stats(ctx) }.fps;
+        Ok(Self {
+            ctx,
+            wait_ms: 1000 / actual,
+            retry_pointer: false,
+            cursor: CursorSlots::default(),
+        })
     }
     fn next(&mut self, idr: bool, rate: u32) -> Result<Option<(&[u8], u32)>> {
         let (mut data, mut len, mut us) = (std::ptr::null(), 0, 0);
         // The exclusive borrow keeps the AMF buffer alive through the send.
-        match unsafe { hw_next(self.0, idr.into(), rate, &mut data, &mut len, &mut us) } {
+        let mut poll = |wait_ms| unsafe {
+            hw_next(
+                self.ctx,
+                idr.into(),
+                rate,
+                wait_ms,
+                &mut data,
+                &mut len,
+                &mut us,
+            )
+        };
+        let status = if self.retry_pointer {
+            let start = Instant::now();
+            self.cursor.acquire(self.wait_ms, poll, || start.elapsed())
+        } else {
+            poll(self.wait_ms)
+        };
+        match status {
             1 => Ok(Some((
                 unsafe { std::slice::from_raw_parts(data, len as usize) },
                 us,
             ))),
-            0 => Ok(None),
+            0 | 2 => Ok(None),
             _ => Err(error()),
         }
     }
 }
 impl Drop for Encoder {
     fn drop(&mut self) {
-        unsafe { hw_close(self.0) }
+        unsafe { hw_close(self.ctx) }
     }
 }
 
@@ -564,6 +683,7 @@ async fn capture(
     }
     let mut default_trial = Trial::default();
     let paced_viewer = channel.is_none() && session.is_some() && !hevc && fps == 60;
+    encoder.retry_pointer = paced_viewer && matches!(source, Source::Desktop);
     let mut drain = DrainStats::default();
     let mut late_before_read = 0u64;
     let mut max_read = Duration::ZERO;
@@ -784,6 +904,11 @@ async fn capture(
         println!(
             "Forced IDR after startup | sender retry {retry_keys} | peer refresh {requested_keys}"
         );
+    }
+    if encoder.retry_pointer {
+        let cursor = &encoder.cursor;
+        println!("DXGI cursor slots | affected {} | encoded after cursor {} | timeout after cursor {} | budget exhausted {}",
+            cursor.affected,cursor.encoded,cursor.timeout,cursor.exhausted);
     }
     let normalized =
         cpu.map(|v| v / std::thread::available_parallelism().map_or(1, usize::from) as f64);

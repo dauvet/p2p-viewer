@@ -179,7 +179,7 @@ struct HwEncContext {
     }
 
     LARGE_INTEGER started;
-    int next(bool idr, uint32_t mbps) {
+    int next(bool idr, uint32_t mbps, uint32_t wait_ms) {
         output = nullptr;
         if (rate != mbps) bitrate(mbps);
         ComPtr<IDXGIResource> resource;
@@ -187,7 +187,7 @@ struct HwEncContext {
         if (!pattern) {
             LARGE_INTEGER before, after;
             QueryPerformanceCounter(&before);
-            HRESULT status = duplication->AcquireNextFrame(1000/fps, &info, &resource);
+            HRESULT status = duplication->AcquireNextFrame(wait_ms, &info, &resource);
             QueryPerformanceCounter(&after);
             waitTicks += after.QuadPart - before.QuadPart;
             if (status == DXGI_ERROR_WAIT_TIMEOUT) {
@@ -204,7 +204,7 @@ struct HwEncContext {
             ~Lease() { if (owner) owner->ReleaseFrame(); }
         } lease{duplication.Get()};
         // Cursor-only events carry no new desktop image. Keep any IDR pending.
-        if (!pattern && !info.LastPresentTime.QuadPart) return 0;
+        if (!pattern && !info.LastPresentTime.QuadPart) return 2;
         QueryPerformanceCounter(&started);
         ComPtr<ID3D11Texture2D> texture;
         if (pattern) {
@@ -269,9 +269,10 @@ extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int patt
     } catch (Failure&) {} catch (...) { strcpy_s(message,"AMF initialization failed"); }
     return nullptr;
 }
-extern "C" int hw_next(HwEncContext* p, int idr, uint32_t mbps, const uint8_t** data, uint32_t* len, uint32_t* encode_us) {
+extern "C" int hw_next(HwEncContext* p, int idr, uint32_t mbps, uint32_t wait_ms, const uint8_t** data, uint32_t* len, uint32_t* encode_us) {
     try {
-        if (!p->next(idr != 0, mbps)) return 0;
+        const int status = p->next(idr != 0, mbps, wait_ms);
+        if (status != 1) return status;
         LARGE_INTEGER now, freq;
         QueryPerformanceCounter(&now);
         QueryPerformanceFrequency(&freq);
