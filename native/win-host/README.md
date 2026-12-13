@@ -31,6 +31,12 @@ In the Windows PowerShell session used to launch win-host, set $env:P2P_VIEWER_T
 
 Stop the host, run Remove-Item Env:P2P_VIEWER_TEST_PEER or close that PowerShell session, then restart win-host for random PINs. Invalid or non-private addresses fail startup. Loopback is allowed for local tests.
 
+## Fullscreen and display transitions
+
+If AcquireNextFrame returns DXGI_ERROR_ACCESS_LOST (0x887A0026), serve, control and agent keep the paired session open during recovery. Input pauses and held keys/buttons are released. The host retries the original adapter LUID and DXGI output name every 200 ms within an eight-second recovery budget. A successful reopen rebuilds AMF, updates display bounds and frame timing, and forces codec headers and a keyframe. Input resumes after the host sends that frame. Press held keys again if needed. Other failures such as access denied remain terminal.
+
+To check recovery, switch into and out of fullscreen, including a resolution change. If DXGI loses access, look for “DXGI recovered” in the same session. Confirm the image and pointer alignment on the Mac. On an unlocked AMD desktop, run the local reopen check with `cargo test --locked -p win-host --bin win-host reopen_desktop_and_force_clean_frame -- --ignored --nocapture`. It recreates capture without changing display settings or saving desktop images.
+
 ## Local verification
 
 From the repository root in PowerShell, run the following while a high-motion video or animation fills the first active AMD output. Use a 120 Hz or faster display and source for the 120 FPS run. When DXGI reports a refresh rate, capture and AMF use the lower of requested FPS and rounded Hz. Cursor-only events are counted and released without encoding. For desktop serve at effective H.264 60 FPS, the host polls again for desktop changes using only the whole milliseconds remaining in the original acquisition window. Multiple cursor events can share one slot. Pending IDR requests survive these events. Benchmarks retain the single-poll policy.

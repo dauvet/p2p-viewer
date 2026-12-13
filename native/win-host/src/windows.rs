@@ -35,6 +35,7 @@ extern "C" {
         len: *mut u32,
         us: *mut u32,
     ) -> i32;
+    fn hw_reopen(ctx: *mut *mut c_void, mbps: u32) -> i32;
     fn hw_close(ctx: *mut c_void);
 }
 
@@ -66,6 +67,16 @@ struct HwStats {
 
 // A rate-control hint for complete AVC access units, not a packet or buffer limit.
 const VIEWER_AU_BYTES: u32 = 192 * 1024;
+
+#[derive(Debug)]
+struct AccessLost;
+impl std::fmt::Display for AccessLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AcquireNextFrame: DXGI_ERROR_ACCESS_LOST (0x887a0026)")
+    }
+}
+
+const RECOVERY_LIMIT: Duration = Duration::from_secs(8);
 
 struct Encoder {
     ctx: *mut c_void,
@@ -197,6 +208,43 @@ impl Encoder {
             cursor: CursorSlots::default(),
         })
     }
+    // On a transient failure the native context retains the output identity
+    // but cannot acquire again until a later reopen succeeds.
+    fn reopen(&mut self, rate: u32) -> Result<bool> {
+        match unsafe { hw_reopen(&mut self.ctx, rate) } {
+            1 => {
+                self.wait_ms = 1000 / self.stats().fps;
+                Ok(true)
+            }
+            0 => Ok(false),
+            _ => Err(error().context("reopening DXGI capture")),
+        }
+    }
+    async fn restore(
+        &mut self,
+        rate: u32,
+        since: Instant,
+        stop: impl Fn() -> bool,
+    ) -> Result<Option<HwStats>> {
+        loop {
+            if stop() {
+                return Ok(None);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            if stop() {
+                return Ok(None);
+            }
+            ensure!(
+                since.elapsed() < RECOVERY_LIMIT,
+                "DXGI recovery timed out: {}",
+                error()
+            );
+            if self.reopen(rate)? {
+                return Ok(Some(self.stats()));
+            }
+        }
+    }
+
     fn next(&mut self, idr: bool, rate: u32) -> Result<Option<(&[u8], u32)>> {
         let (mut data, mut len, mut us) = (std::ptr::null(), 0, 0);
         // The exclusive borrow keeps the AMF buffer alive through the send.
@@ -223,6 +271,7 @@ impl Encoder {
                 us,
             ))),
             0 | 2 => Ok(None),
+            -2 => Err(anyhow::Error::msg(AccessLost)),
             _ => Err(error()),
         }
     }
@@ -720,13 +769,15 @@ async fn capture(
         .map_or(viewer_avc, |ch| ch.trial.profile.long_gop);
     let au_bytes = if viewer_avc { VIEWER_AU_BYTES } else { 0 };
     let mut encoder = Encoder::open(fps, hevc, source, adaptive, au_bytes)?;
-    let fps = encoder.stats().fps;
-    if matches!(source, Source::Control) {
-        input::start(
+    let mut fps = encoder.stats().fps;
+    let input = if matches!(source, Source::Control) {
+        Some(input::start(
             session.context("missing paired session")?.clone(),
             encoder.stats(),
-        );
-    }
+        ))
+    } else {
+        None
+    };
     let capacity = session.map_or(0, |s| s.video_space());
     let mut queued = 0;
     if let Some(ch) = channel.as_mut() {
@@ -765,14 +816,18 @@ async fn capture(
     let mut changed = Instant::now();
     let meter = Meter::start();
     let start = Instant::now();
-    let period = Duration::from_secs_f64(1. / fps as f64);
+    let mut period = Duration::from_secs_f64(1. / fps as f64);
+    let mut epoch = start;
+    let mut recovering: Option<Instant> = None;
+    let mut restored_screen = None;
+    let mut over = 0usize;
     let mut due = start;
     let mut slot = 0u64;
     let mut skipped = 0u64;
     let mut late = 0u64;
     let mut retry = false;
     let mut idr = true;
-    while start.elapsed() < Duration::from_secs(secs) {
+    'capture: while start.elapsed() < Duration::from_secs(secs) {
         if session.as_ref().is_some_and(|s| s.disconnected()) {
             break;
         }
@@ -787,17 +842,51 @@ async fn capture(
             late += 1;
         }
         slot += 1;
-        due = start + Duration::from_secs_f64(slot as f64 / fps as f64);
+        due = epoch + Duration::from_secs_f64(slot as f64 / fps as f64);
         if Instant::now().saturating_duration_since(due) > period {
             let previous = slot;
-            slot = (start.elapsed().as_secs_f64() * fps as f64).ceil() as u64;
+            slot = (epoch.elapsed().as_secs_f64() * fps as f64).ceil() as u64;
             skipped += slot - previous;
-            due = start + Duration::from_secs_f64(slot as f64 / fps as f64);
+            due = epoch + Duration::from_secs_f64(slot as f64 / fps as f64);
         }
         idr |= refresh.swap(false, Ordering::Relaxed);
-        let Some((data, us)) = encoder.next(idr, rate)? else {
-            continue;
+        if recovering.is_some_and(|since| since.elapsed() >= RECOVERY_LIMIT) {
+            bail!("DXGI recovery timed out before a fresh keyframe was sent");
+        }
+        let (data, us) = match encoder.next(idr, rate) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => continue,
+            Err(e)
+                if e.is::<AccessLost>()
+                    && channel.is_none()
+                    && matches!(source, Source::Control | Source::Desktop) =>
+            {
+                let since = *recovering.get_or_insert_with(Instant::now);
+                if let Some(gate) = &input {
+                    gate.pause()?;
+                }
+                eprintln!("{e} | reopening the same display for up to 8s");
+                let Some(screen) = encoder
+                    .restore(rate, since, || {
+                        session.is_some_and(|s| s.disconnected())
+                            || start.elapsed() >= Duration::from_secs(secs)
+                    })
+                    .await?
+                else {
+                    break 'capture;
+                };
+                fps = screen.fps;
+                period = Duration::from_secs_f64(1. / fps as f64);
+                epoch = Instant::now();
+                due = epoch;
+                slot = 0;
+                idr = true;
+                restored_screen = Some(screen);
+                continue;
+            }
+            Err(e) => return Err(e),
         };
+        over += usize::from(u64::from(us) * u64::from(fps) > 1_000_000);
         let flags = flags(data, hevc)?;
         ensure!(!idr || flags & 1 != 0, "AMF did not emit requested IDR");
         let recovery = idr && !times.is_empty();
@@ -870,6 +959,18 @@ async fn capture(
                     }
                 }
             };
+            if sent && flags & 1 != 0 {
+                if let Some(screen) = restored_screen.take() {
+                    println!(
+                        "DXGI recovered | {}x{} at {} FPS | IDR sent | session retained",
+                        screen.width, screen.height, screen.fps
+                    );
+                    if let Some(gate) = &input {
+                        gate.resume(screen);
+                    }
+                    recovering = None;
+                }
+            }
             if paced_viewer {
                 let key = flags & 1 != 0;
                 if key && sent {
@@ -897,6 +998,8 @@ async fn capture(
                 rate += 1;
                 changed = Instant::now();
             }
+        } else if restored_screen.take().is_some() {
+            recovering = None;
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
@@ -908,10 +1011,6 @@ async fn capture(
     );
     times.sort_unstable();
     let n = times.len();
-    let over = times
-        .iter()
-        .filter(|&&us| u64::from(us) * u64::from(fps) > 1_000_000)
-        .count();
     println!(
         "Encode over {:.3} ms budget: {over}/{n}",
         period.as_secs_f64() * 1000.
@@ -1000,6 +1099,39 @@ async fn capture(
 mod tests {
     use super::*;
     #[test]
+    fn cursor_retry_propagates_access_loss() {
+        let mut responses = [2, -2].into_iter();
+        let mut slots = CursorSlots::default();
+        assert_eq!(
+            slots.acquire(16, |_| responses.next().unwrap(), || Duration::ZERO),
+            -2
+        );
+        assert_eq!(slots.timeout + slots.exhausted, 0);
+        assert!(anyhow::Error::msg(AccessLost).is::<AccessLost>());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires unlocked AMD desktop and AMF"]
+    async fn reopen_desktop_and_force_clean_frame() -> Result<()> {
+        // Exercise real DXGI recreation without changing any display settings.
+        let mut enc = Encoder::open(60, false, Source::Desktop, true, VIEWER_AU_BYTES)?;
+        let original = enc.stats();
+        assert!(enc.restore(20, Instant::now(), || true).await?.is_none());
+        let rebuilt = enc.restore(20, Instant::now(), || false).await?.unwrap();
+        assert_eq!(
+            (rebuilt.left, rebuilt.top, rebuilt.width, rebuilt.height),
+            (original.left, original.top, original.width, original.height)
+        );
+        for _ in 0..120 {
+            if let Some((data, _)) = enc.next(true, 20)? {
+                assert_eq!(flags(data, false)?, 1);
+                return Ok(());
+            }
+        }
+        bail!("no desktop update on reopened display")
+    }
+
+    #[test]
     fn annex_b_flags() {
         assert_eq!(flags(&[0, 0, 0, 1, 0x67, 0, 0, 1, 0x65], false).unwrap(), 1);
         assert_eq!(flags(&[0, 0, 1, 40], true).unwrap(), 3);
@@ -1013,6 +1145,9 @@ mod tests {
             let mut enc = Encoder::open(60, hevc, Source::Pattern1080, false, 0)?;
             let mut stream = Vec::new();
             for i in 0..65 {
+                if i == 33 {
+                    assert!(enc.reopen(20)?);
+                }
                 let request = i == 0 || i == 33;
                 let (frame, _) = enc
                     .next(request, if i < 20 { 25 } else { 20 })?

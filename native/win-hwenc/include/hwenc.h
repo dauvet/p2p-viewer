@@ -13,6 +13,10 @@ typedef struct HwStats {
     int32_t left, top, right, bottom;
 } HwStats;
 HwStats hw_stats(const HwEncContext*);
+// Recreate the same output after access loss. 1 replaced *ctx, 0 retry, -1 fatal.
+int hw_reopen(HwEncContext** ctx, uint32_t mbps);
+#define HW_ACCESS_LOST (-2)
+// HW_ACCESS_LOST means the desktop duplication must be rebuilt.
 // 2 means pointer only (lease released), 1 encoded, 0 timeout, -1 error. Compressed bytes valid until next call.
 int hw_next(HwEncContext*, int idr, uint32_t mbps, uint32_t wait_ms, const uint8_t** data, uint32_t* len, uint32_t* encode_us);
 void hw_close(HwEncContext*);

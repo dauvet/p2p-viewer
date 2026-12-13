@@ -14,10 +14,10 @@ using namespace amf;
 static thread_local char message[512];
 extern "C" const char* hw_error() { return message; }
 
-struct Failure {};
+struct Failure { unsigned code; };
 static void fail(const char* where, unsigned code) {
     snprintf(message, sizeof message, "%s (0x%08x)", where, code);
-    throw Failure{};
+    throw Failure{code};
 }
 #define DX(call) do { HRESULT result_ = (call); if (FAILED(result_)) fail(#call, result_); } while(0)
 #define AM(call) do { AMF_RESULT result_ = (call); if (result_ != AMF_OK) fail(#call, result_); } while(0)
@@ -30,6 +30,9 @@ struct HwEncContext {
     AMFComponentPtr encoder;
     AMFBufferPtr output;
     RECT desktop{};
+    LUID adapterId{};
+    WCHAR displayName[32]{};
+    uint32_t requestedFps{}, requestedAu{};
     bool hevc;
     int pattern;
     uint64_t acquired{}, timeouts{}, merged{}, pointerOnly{};
@@ -49,12 +52,22 @@ struct HwEncContext {
                 acquired, pointerOnly, merged, timeouts, double(waitTicks) / frequency.QuadPart);
             fflush(stdout);
         }
+        shutdown();
+    }
+
+    void shutdown() {
+        duplication.Reset();
         output = nullptr;
         if (encoder) encoder->Terminate();
         encoder = nullptr;
         if (context) context->Terminate();
         context = nullptr;
         if (runtime) FreeLibrary(runtime);
+        runtime = nullptr;
+        view.Reset();
+        immediate.Reset();
+        test.Reset();
+        device.Reset();
     }
 
     void bitrate(uint32_t mbps) {
@@ -63,7 +76,9 @@ struct HwEncContext {
         rate = mbps;
     }
 
-    void start(uint32_t mbps, uint32_t au_bytes) {
+    void start(uint32_t mbps, uint32_t au_bytes, const HwEncContext* previous = nullptr) {
+        requestedFps = fps;
+        requestedAu = au_bytes;
         ComPtr<IDXGIFactory1> factory;
         DX(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
         ComPtr<IDXGIAdapter1> adapter;
@@ -75,13 +90,20 @@ struct HwEncContext {
             DX(hr);
             DX(adapter->GetDesc1(&gpu));
             if (gpu.VendorId != 0x1002) continue;
+            if (previous && (gpu.AdapterLuid.LowPart != previous->adapterId.LowPart ||
+                             gpu.AdapterLuid.HighPart != previous->adapterId.HighPart)) continue;
             for (UINT j = 0;; ++j) {
                 hr = adapter->EnumOutputs(j, display.ReleaseAndGetAddressOf());
                 if (hr == DXGI_ERROR_NOT_FOUND) break;
                 DX(hr);
                 DXGI_OUTPUT_DESC desc{};
                 DX(display->GetDesc(&desc));
-                if (desc.AttachedToDesktop) { desktop = desc.DesktopCoordinates; break; }
+                if (desc.AttachedToDesktop && (!previous || !wcscmp(previous->displayName, desc.DeviceName))) {
+                    adapterId = gpu.AdapterLuid;
+                    wcscpy_s(displayName, desc.DeviceName);
+                    desktop = desc.DesktopCoordinates;
+                    break;
+                }
                 display.Reset();
             }
         }
@@ -195,7 +217,12 @@ struct HwEncContext {
                 ++timeouts;
                 return 0;
             }
-            DX(status);
+            if (status == DXGI_ERROR_ACCESS_LOST) {
+                duplication.Reset();
+                strcpy_s(message, "AcquireNextFrame: DXGI_ERROR_ACCESS_LOST (0x887a0026)");
+                return HW_ACCESS_LOST;
+            }
+            if (FAILED(status)) fail("AcquireNextFrame", status);
             ++acquired;
             if (!info.LastPresentTime.QuadPart) ++pointerOnly;
             if (info.AccumulatedFrames > 1) merged += info.AccumulatedFrames - 1;
@@ -269,6 +296,32 @@ extern "C" HwEncContext* hw_open(uint32_t fps, uint32_t mbps, int hevc, int patt
         return p.release();
     } catch (Failure&) {} catch (...) { strcpy_s(message,"AMF initialization failed"); }
     return nullptr;
+}
+extern "C" int hw_reopen(HwEncContext** ctx, uint32_t mbps) {
+    auto* old = *ctx;
+    old->shutdown(); // Keep identity and settings during retries, never two live AMF encoders.
+    try {
+        auto fresh = std::make_unique<HwEncContext>();
+        fresh->fps = old->requestedFps;
+        fresh->pattern = old->pattern;
+        fresh->hevc = old->hevc;
+        fresh->adaptiveGop = old->adaptiveGop;
+        fresh->start(mbps, old->requestedAu, old);
+        *ctx = fresh.release();
+        delete old;
+        return 1;
+    } catch (const Failure& e) {
+        // Access denied and unrelated device/encoder failures remain terminal.
+        switch (e.code) {
+            case DXGI_ERROR_ACCESS_LOST:
+            case DXGI_ERROR_NOT_FOUND:
+            case DXGI_ERROR_NOT_CURRENTLY_AVAILABLE:
+            case DXGI_ERROR_UNSUPPORTED:
+            case DXGI_ERROR_MODE_CHANGE_IN_PROGRESS:
+                return 0;
+        }
+    } catch (...) { strcpy_s(message,"Capture reopen failed"); }
+    return -1;
 }
 extern "C" int hw_next(HwEncContext* p, int idr, uint32_t mbps, uint32_t wait_ms, const uint8_t** data, uint32_t* len, uint32_t* encode_us) {
     try {

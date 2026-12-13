@@ -2,6 +2,7 @@ use super::{Arc, HwStats, Session};
 use anyhow::{ensure, Result};
 use core_net::desktop::Action;
 use protocol::InputEvent;
+use std::sync::Mutex;
 use windows_sys::Win32::UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -71,6 +72,7 @@ struct Desktop {
     inject: fn(Press, bool) -> Result<()>,
     held: Vec<Press>,
     screen: HwStats,
+    paused: bool,
 }
 impl Desktop {
     fn position(&self, x: u16, y: u16) -> Result<()> {
@@ -103,6 +105,9 @@ impl Desktop {
         Ok(())
     }
     fn apply(&mut self, a: Action) -> Result<()> {
+        if self.paused {
+            return Ok(());
+        }
         let (p, down) = match a {
             Action::Move(x, y) => return self.position(x, y),
             Action::Delta(dx, dy) => return mouse(MOUSEEVENTF_MOVE, dx.into(), dy.into(), 0),
@@ -139,28 +144,51 @@ impl Drop for Desktop {
     }
 }
 
-pub(super) fn start(s: Arc<Session>, screen: HwStats) {
+#[derive(Clone)]
+pub(super) struct Gate(Arc<Mutex<Desktop>>);
+
+impl Gate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Desktop> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    pub(super) fn pause(&self) -> Result<()> {
+        let mut desktop = self.lock();
+        desktop.paused = true;
+        desktop.release()
+    }
+    pub(super) fn resume(&self, screen: HwStats) {
+        let mut desktop = self.lock();
+        desktop.screen = screen;
+        desktop.paused = false;
+    }
+}
+
+pub(super) fn start(s: Arc<Session>, screen: HwStats) -> Gate {
+    let gate = Gate(Arc::new(Mutex::new(Desktop {
+        inject: press,
+        held: vec![],
+        screen,
+        paused: false,
+    })));
+    let input = gate.clone();
     tokio::spawn(async move {
-        let mut desktop = Desktop {
-            inject: press,
-            held: vec![],
-            screen,
-        };
         tokio::select! {
-            result=s.desktop_host(|a|desktop.apply(a))=>{
+            result=s.desktop_host(|a|input.lock().apply(a))=>{
                 if let Err(e)=result {if !s.disconnected(){eprintln!("Control stopped: {e}");}}
             }
             _=tokio::signal::ctrl_c()=>{}
         }
-        drop(desktop);
+        let _ = input.pause();
         s.close();
     });
+    gate
 }
 #[test]
 fn disconnect_releases_repeated_key_once() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static RELEASES: AtomicUsize = AtomicUsize::new(0);
     let mut desktop = Desktop {
+        paused: false,
         screen: HwStats::default(),
         held: vec![],
         inject: |key, down| {
@@ -181,6 +209,36 @@ fn disconnect_releases_repeated_key_once() {
     }
     drop(desktop);
     assert_eq!(RELEASES.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn capture_loss_releases_and_suppresses_input_until_remapped() {
+    let gate = Gate(Arc::new(Mutex::new(Desktop {
+        paused: false,
+        screen: HwStats::default(),
+        held: vec![Press::Button(1)],
+        inject: |p, down| {
+            assert!(p == Press::Button(1) && !down);
+            Ok(())
+        },
+    })));
+    gate.pause().unwrap();
+    assert!(gate.lock().held.is_empty());
+    gate.lock()
+        .apply(Action::Event(InputEvent::Key {
+            scan_code: 42,
+            down: true,
+        }))
+        .unwrap();
+    assert!(gate.lock().held.is_empty());
+    gate.resume(HwStats {
+        right: 1920,
+        bottom: 1080,
+        ..Default::default()
+    });
+    let desktop = gate.lock();
+    assert!(!desktop.paused);
+    assert_eq!(desktop.screen.right, 1920);
 }
 
 #[test]
