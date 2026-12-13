@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "hwenc.h"
+#include "desktop_frame.h"
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
@@ -205,34 +206,44 @@ struct HwEncContext {
     int next(bool idr, uint32_t mbps, uint32_t wait_ms) {
         output = nullptr;
         if (rate != mbps) bitrate(mbps);
-        ComPtr<IDXGIResource> resource;
+        if (pattern) return encode(idr, {});
         DXGI_OUTDUPL_FRAME_INFO info{};
-        if (!pattern) {
-            LARGE_INTEGER before, after;
-            QueryPerformanceCounter(&before);
-            HRESULT status = duplication->AcquireNextFrame(wait_ms, &info, &resource);
-            QueryPerformanceCounter(&after);
-            waitTicks += after.QuadPart - before.QuadPart;
-            if (status == DXGI_ERROR_WAIT_TIMEOUT) {
-                ++timeouts;
-                return 0;
-            }
-            if (status == DXGI_ERROR_ACCESS_LOST) {
-                duplication.Reset();
-                strcpy_s(message, "AcquireNextFrame: DXGI_ERROR_ACCESS_LOST (0x887a0026)");
-                return HW_ACCESS_LOST;
-            }
-            if (FAILED(status)) fail("AcquireNextFrame", status);
-            ++acquired;
-            if (!info.LastPresentTime.QuadPart) ++pointerOnly;
-            if (info.AccumulatedFrames > 1) merged += info.AccumulatedFrames - 1;
+        ComPtr<IDXGIResource> resource;
+        LARGE_INTEGER before, after;
+        QueryPerformanceCounter(&before);
+        HRESULT status = duplication->AcquireNextFrame(wait_ms, &info, &resource);
+        QueryPerformanceCounter(&after);
+        waitTicks += after.QuadPart - before.QuadPart;
+        if (status == DXGI_ERROR_WAIT_TIMEOUT) {
+            ++timeouts;
+            return 0;
         }
-        struct Lease {
-            IDXGIOutputDuplication* owner;
-            ~Lease() { if (owner) owner->ReleaseFrame(); }
-        } lease{duplication.Get()};
-        // Cursor-only events carry no new desktop image. Keep any IDR pending.
-        if (!pattern && !info.LastPresentTime.QuadPart) return 2;
+        if (FAILED(status)) return frameError("AcquireNextFrame", status);
+
+        ++acquired;
+        if (!info.LastPresentTime.QuadPart) ++pointerOnly;
+        if (info.AccumulatedFrames > 1) merged += info.AccumulatedFrames - 1;
+        // Release the AMF input and all texture references before ReleaseFrame.
+        // A failed release invalidates this result, including pointer-only polls.
+        auto frame = desktop_frame::consume(*duplication.Get(), [&] {
+            const int result = info.LastPresentTime.QuadPart ? encode(idr, resource) : 2;
+            resource.Reset();
+            return result;
+        });
+        if (FAILED(frame.release)) return frameError("ReleaseFrame", frame.release);
+        return frame.result;
+    }
+
+    int frameError(const char* operation, HRESULT hr) {
+        const char* reason = desktop_frame::reopenReason(hr);
+        if (!reason) fail(operation, hr);
+        snprintf(message, sizeof message, "%s: %s (0x%08x), acquired=%llu, pointer-only=%llu",
+            operation, reason, static_cast<unsigned>(hr), acquired, pointerOnly);
+        duplication.Reset();
+        return HW_REOPEN_REQUIRED;
+    }
+
+    int encode(bool idr, const ComPtr<IDXGIResource>& resource) {
         QueryPerformanceCounter(&started);
         ComPtr<ID3D11Texture2D> texture;
         if (pattern) {

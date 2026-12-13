@@ -33,7 +33,9 @@ Stop the host, run Remove-Item Env:P2P_VIEWER_TEST_PEER or close that PowerShell
 
 ## Fullscreen and display transitions
 
-If AcquireNextFrame returns DXGI_ERROR_ACCESS_LOST (0x887A0026), serve, control and agent keep the paired session open during recovery. Input pauses and held keys/buttons are released. The host retries the original adapter LUID and DXGI output name every 200 ms within an eight-second recovery budget. A successful reopen rebuilds AMF, updates display bounds and frame timing, and forces codec headers and a keyframe. Input resumes after the host sends that frame. Press held keys again if needed. Other failures such as access denied remain terminal.
+If AcquireNextFrame or ReleaseFrame returns DXGI_ERROR_ACCESS_LOST (0x887A0026) or DXGI_ERROR_INVALID_CALL (0x887A0001), serve, control and agent keep the paired session open during recovery. Input pauses and held keys/buttons are released. The host retries the original adapter LUID and DXGI output name every 200 ms within an eight-second recovery budget. A successful reopen rebuilds AMF, updates display bounds and frame timing, and forces codec headers and a keyframe. Input resumes after the host sends that frame. Press held keys again if needed. Other failures such as access denied remain terminal.
+
+The host checks ReleaseFrame even for pointer-only updates. A failed release discards the pending frame. Check the operation name and HRESULT in the host log to distinguish acquisition failures from release failures.
 
 To check recovery, switch into and out of fullscreen, including a resolution change. If DXGI loses access, look for “DXGI recovered” in the same session. Confirm the image and pointer alignment on the Mac. On an unlocked AMD desktop, run the local reopen check with `cargo test --locked -p win-host --bin win-host reopen_desktop_and_force_clean_frame -- --ignored --nocapture`. It recreates capture without changing display settings or saving desktop images.
 

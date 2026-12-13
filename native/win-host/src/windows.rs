@@ -69,10 +69,10 @@ struct HwStats {
 const VIEWER_AU_BYTES: u32 = 192 * 1024;
 
 #[derive(Debug)]
-struct AccessLost;
-impl std::fmt::Display for AccessLost {
+struct ReopenRequired(String);
+impl std::fmt::Display for ReopenRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("AcquireNextFrame: DXGI_ERROR_ACCESS_LOST (0x887a0026)")
+        f.write_str(&self.0)
     }
 }
 
@@ -271,7 +271,7 @@ impl Encoder {
                 us,
             ))),
             0 | 2 => Ok(None),
-            -2 => Err(anyhow::Error::msg(AccessLost)),
+            -2 => Err(anyhow::Error::msg(ReopenRequired(error().to_string()))),
             _ => Err(error()),
         }
     }
@@ -857,7 +857,7 @@ async fn capture(
             Ok(Some(frame)) => frame,
             Ok(None) => continue,
             Err(e)
-                if e.is::<AccessLost>()
+                if e.is::<ReopenRequired>()
                     && channel.is_none()
                     && matches!(source, Source::Control | Source::Desktop) =>
             {
@@ -1099,7 +1099,7 @@ async fn capture(
 mod tests {
     use super::*;
     #[test]
-    fn cursor_retry_propagates_access_loss() {
+    fn cursor_retry_propagates_duplication_failure() {
         let mut responses = [2, -2].into_iter();
         let mut slots = CursorSlots::default();
         assert_eq!(
@@ -1107,7 +1107,13 @@ mod tests {
             -2
         );
         assert_eq!(slots.timeout + slots.exhausted, 0);
-        assert!(anyhow::Error::msg(AccessLost).is::<AccessLost>());
+        let cause = anyhow::Error::msg(ReopenRequired(
+            "ReleaseFrame: DXGI_ERROR_INVALID_CALL (0x887a0001)".into(),
+        ));
+        assert!(cause.is::<ReopenRequired>());
+        assert!(cause
+            .to_string()
+            .contains("ReleaseFrame: DXGI_ERROR_INVALID_CALL"));
     }
 
     #[tokio::test]
