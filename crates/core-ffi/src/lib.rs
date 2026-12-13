@@ -3,8 +3,9 @@ use anyhow::{ensure, Context, Result};
 use core_net::cursor::{Cursor, Shape};
 use core_net::desktop::Action;
 use core_net::{discovery::Discovery, video::Depacketizer};
+use std::collections::VecDeque;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU8, Ordering},
     Arc, Mutex,
 };
 use std::{
@@ -14,30 +15,86 @@ use std::{
     time::Duration,
 };
 use tokio::runtime::Builder;
-use tokio::sync::mpsc;
 use tokio::sync::watch;
+use tokio::sync::Notify;
+
+const INPUT_CAPACITY: usize = 128;
+
+#[derive(Default)]
+struct InputQueue {
+    actions: Mutex<VecDeque<Action>>,
+    wake: Notify,
+}
+impl InputQueue {
+    // The single consumer never holds the lock during QUIC or an await.
+    // Both move formats contain totals. Never merge across a reliable action.
+    fn push(&self, action: Action) -> bool {
+        let mut q = self.actions.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(action, Action::Move(..) | Action::Relative(..)) {
+            if let Some(last) = q.back_mut() {
+                if matches!(
+                    (&*last, &action),
+                    (Action::Move(..), Action::Move(..))
+                        | (Action::Relative(..), Action::Relative(..))
+                ) {
+                    *last = action;
+                    return true;
+                }
+            }
+            // Reserve room for key/button releases and lease records.
+            if q.len() >= INPUT_CAPACITY - 8 {
+                return true;
+            }
+        }
+        if q.len() >= INPUT_CAPACITY {
+            return false;
+        }
+        let wake = q.is_empty();
+        q.push_back(action);
+        drop(q);
+        if wake {
+            self.wake.notify_one();
+        }
+        true
+    }
+
+    async fn pop(&self) -> Action {
+        loop {
+            if let Some(a) = self
+                .actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front()
+            {
+                return a;
+            }
+            self.wake.notified().await;
+        }
+    }
+}
 
 pub struct PvInput {
     ready: Arc<AtomicBool>,
     cursor: watch::Sender<(bool, Cursor)>,
     cursor_ready: Arc<AtomicBool>,
+    input_status: Arc<AtomicU8>,
     refresh: Arc<tokio::sync::Notify>,
     relative: Arc<AtomicBool>,
-    tx: mpsc::Sender<Action>,
-    rx: Mutex<Option<mpsc::Receiver<Action>>>,
+    queue: Arc<InputQueue>,
+    started: AtomicBool,
 }
 
 #[no_mangle]
 pub extern "C" fn pv_input_new() -> *mut PvInput {
-    let (tx, rx) = mpsc::channel(128);
     Box::into_raw(Box::new(PvInput {
         ready: Arc::default(),
         cursor: watch::channel((false, Cursor::default())).0,
         cursor_ready: Arc::default(),
+        input_status: Arc::default(),
         refresh: Arc::default(),
         relative: Arc::default(),
-        tx,
-        rx: Mutex::new(Some(rx)),
+        queue: Arc::default(),
+        started: AtomicBool::new(false),
     }))
 }
 
@@ -69,7 +126,16 @@ pub unsafe extern "C" fn pv_refresh_video(input: *const PvInput) {
 }
 
 /// # Safety
-/// Input is a live handle from pv_input_new. Never blocks the UI thread.
+/// Pass a live viewer handle or null. Returns the latest IE01 flags.
+#[no_mangle]
+pub unsafe extern "C" fn pv_input_status(input: *const PvInput) -> u8 {
+    input
+        .as_ref()
+        .map_or(0, |p| p.input_status.load(Ordering::Acquire))
+}
+
+/// # Safety
+/// Input is a live handle from pv_input_new. Does not wait for network transmission or space in the queue.
 #[no_mangle]
 pub unsafe extern "C" fn pv_input_send(
     input: *const PvInput,
@@ -103,37 +169,32 @@ pub unsafe extern "C" fn pv_input_send(
         11 if port.relative.load(Ordering::Acquire) => Action::Relative(x, y),
         _ => return false,
     };
-    match port.tx.try_send(a) {
-        Ok(()) => {
-            if matches!(op, 6..=8) {
-                port.cursor.send_if_modified(|(locked, _)| {
-                    let changed = *locked != (op == 8);
-                    *locked = op == 8;
-                    changed
-                });
-            }
-            true
-        }
-        Err(mpsc::error::TrySendError::Full(Action::Move(..) | Action::Relative(..))) => true,
-        Err(_) => {
-            port.ready.store(false, Ordering::Release);
-            false
-        }
+    if !port.queue.push(a) {
+        port.ready.store(false, Ordering::Release);
+        return false;
     }
+    if matches!(op, 6..=8) {
+        port.cursor.send_if_modified(|(locked, _)| {
+            let changed = *locked != (op == 8);
+            *locked = op == 8;
+            changed
+        });
+    }
+    true
 }
 
 impl PvInput {
     fn start(&self, s: Arc<core_net::Session>) -> Result<()> {
-        let mut rx = self
-            .rx
-            .lock()
-            .unwrap()
-            .take()
-            .context("input already used")?;
+        ensure!(
+            !self.started.swap(true, Ordering::AcqRel),
+            "input already used"
+        );
+        let queue = self.queue.clone();
         let ready = self.ready.clone();
         let relative = self.relative.clone();
         let cursor = self.cursor.clone();
         let available = self.cursor_ready.clone();
+        let status = self.input_status.clone();
         let refresh = self.refresh.clone();
         tokio::spawn(async move {
             if s.wait_for_control().await.is_err() {
@@ -144,6 +205,13 @@ impl PvInput {
             tokio::spawn(async move {
                 if peer.wait_for_relative().await.is_ok() {
                     relative.store(true, Ordering::Release);
+                    let monitor = peer.clone();
+                    tokio::spawn(async move {
+                        let _ = monitor
+                            .read_input_status(|mask| status.store(mask, Ordering::Release))
+                            .await;
+                        status.store(0, Ordering::Release);
+                    });
                     let _ = peer
                         .receive_cursor(|c| {
                             cursor.send_if_modified(|(locked, latest)| {
@@ -159,10 +227,7 @@ impl PvInput {
             });
             for seq in 1..u32::MAX {
                 let a = tokio::select! {
-                    action = rx.recv() => match action {
-                        Some(action) => action,
-                        None => break,
-                    },
+                    action = queue.pop() => action,
                     _ = refresh.notified() => {
                         if s.request_idr().await.is_err() { break; }
                         continue;
@@ -475,6 +540,34 @@ mod tests {
         let len = data.len();
         unsafe { pv_frame_free(Box::into_raw(data).cast(), len) };
     }
+    #[tokio::test]
+    async fn motion_bursts_keep_latest_sample_and_preserve_reliable_boundaries() {
+        let queue = InputQueue::default();
+        for i in 0..4096 {
+            assert!(queue.push(Action::Move(i, 0)));
+        }
+        assert!(queue.push(Action::Button(1, true, 4095, 0)));
+        assert!(queue.push(Action::Move(9, 7)));
+        assert!(queue.push(Action::Release));
+        assert!(queue.push(Action::RelativeLease(0, 0)));
+        for i in 0..4096 {
+            assert!(queue.push(Action::Relative(0, i)));
+        }
+        assert!(queue.push(Action::Release));
+        assert_eq!(queue.actions.lock().unwrap().len(), 7);
+        for expected in [
+            Action::Move(4095, 0),
+            Action::Button(1, true, 4095, 0),
+            Action::Move(9, 7),
+            Action::Release,
+            Action::RelativeLease(0, 0),
+            Action::Relative(0, 4095),
+            Action::Release,
+        ] {
+            assert_eq!(queue.pop().await, expected);
+        }
+    }
+
     #[test]
     fn input_requires_offer_and_fails_closed_under_backpressure() {
         unsafe {
@@ -483,8 +576,8 @@ mod tests {
             assert!(!pv_input_send(port, 7, 0, 0, 0));
             (*port).ready.store(true, Ordering::Release);
             assert!(pv_control_ready(port));
-            for _ in 0..129 {
-                assert!(pv_input_send(port, 0, 0, 1, 1));
+            for _ in 0..INPUT_CAPACITY {
+                assert!(pv_input_send(port, 1, 29, 0, 0));
             }
             assert!(!pv_input_send(port, 2, 29, 0, 0));
             assert!(!pv_input_send(port, 7, 0, 0, 0));
@@ -512,19 +605,26 @@ mod tests {
             let port=unsafe{Box::from_raw(pv_input_new())};
             port.start(Arc::new(client))?;
             unsafe {pv_refresh_video(&*port);}
+            let (flags,updates)=watch::channel(0);
             let request=async {
                 while !unsafe{pv_control_ready(&*port)}{
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 // The request attempted before RC04 must never be replayed.
                 assert!(tokio::time::timeout(Duration::from_millis(100),host.recv_control()).await.is_err());
+                for expected in [1, 9, 0] {
+                    flags.send_replace(expected);
+                    while unsafe{pv_input_status(&*port)}!=expected {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                }
                 unsafe{pv_refresh_video(&*port);}
                 assert!(matches!(host.recv_control().await?,protocol::ControlMessage::RequestIDR));
                 Ok::<(),anyhow::Error>(())
             };
             tokio::select!{
                 result=request=>result,
-                result=host.desktop_host(|_|panic!("refresh injected input"))=>panic!("unexpected end {result:?}")
+                result=host.desktop_host_with_status(updates, |_|panic!("refresh injected input"), |_|panic!("unexpected lease"))=>panic!("unexpected end {result:?}")
             }
         }).await?
     }

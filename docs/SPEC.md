@@ -345,6 +345,8 @@ Phase 3 physical 120 FPS and glass-to-glass measurements are deferred by owner d
 - [x] Handle DXGI_ERROR_ACCESS_LOST in desktop streaming. Pause input, rebuild DXGI and AMF on the same adapter/output, refresh geometry and resume after sending an IDR. Synthetic QUIC loopback switched 1080p to 1440p at frame 45 following two simulated reopen failures. The FFI received 312/312 H.264 frames and 311/311 HEVC frames across the respective 6 s sessions.
 - [x] Check ReleaseFrame and recover from DXGI_ERROR_INVALID_CALL or DXGI_ERROR_ACCESS_LOST during acquisition or release. Verified with simulated failures over paired H.264 and HEVC streams.
 - [x] Grant standalone control after pairing with the configured test peer. Keep the agent test prompt. Preserve video on SendInput refusal, discard denied actions and retry pending releases.
+- [x] Isolate Windows motion, button, keyboard and wheel refusals. Validate absolute click position, retry only failed releases and report input health to the Mac via IE01. Coalesce adjacent motion without crossing reliable input.
+- [ ] Verify the Mac warning and recovery during a live Windows refusal. Confirm unrelated actions still work and no stale press is replayed.
 - [x] Add opt-in host input logs for lease mode, received actions, SendInput results, skipped input and pending releases. No key values or coordinates are recorded.
 - [ ] Verify the fullscreen transition on the physical Windows desktop and Mac. The automated environment denied desktop duplication (0x80070005), so live recovery is still unverified.
 - [ ] Validate focus loss, network interruption, display boundaries and shortcuts on the Mac and Windows machines together.

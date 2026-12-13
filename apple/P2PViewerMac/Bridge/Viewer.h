@@ -20,6 +20,7 @@ NS_SWIFT_UI_ACTOR
 - (NSString *)finishTrial;
 @property(nonatomic, readonly) BOOL hasPresentedFrame;
 @property(nonatomic, readonly) BOOL controlReady;
+@property(nonatomic, readonly) uint8_t inputStatus;
 - (void)refreshVideo;
 @property(nonatomic) BOOL relativeMouse;
 @property(nonatomic) BOOL windowsKeys;

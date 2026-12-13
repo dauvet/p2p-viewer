@@ -41,7 +41,11 @@ Compare ten seconds on the desktop, in the affected app and back on the desktop.
 
 ## Windows input refusal
 
-If SendInput declines an event, the host keeps streaming video, drops the event and waits 250 ms before accepting fresh input. The host retries releases for previously held keys and buttons while connected. Return to the normal desktop and move the mouse to check recovery. Re-press any needed keys. A Win32 code of 0 means no error detail was supplied. Session expiry and protocol errors still stop control.
+If SendInput declines an event, the host drops it and waits 250 ms before accepting a new action of that kind. Motion, buttons, keys and scrolling recover independently. Absolute button presses require successful positioning. A held button can still be released during a positioning failure. Failed releases temporarily suspend new actions until cleanup succeeds. Only pending releases are retried.
+
+In the log, refused shows outstanding refusals and cooling shows active cooldowns. Bits 1, 2, 4 and 8 (hex masks) indicate movement, buttons, keyboard and wheel respectively. The errors array lists the last Win32 refusal in this interval in that order. positionDenied and positionSkipped count the positioning step of absolute button actions. If positioning fails, the down action counts as skipped, not as a button refusal. pending is the number of releases still outstanding. cleanupDenied counts failed cleanup attempts.
+
+Return to the normal desktop and move the mouse to check recovery. Re-press any needed keys. A Win32 code of 0 means no error detail was supplied. Session expiry and protocol errors still stop control.
 
 ## Fullscreen and display transitions
 

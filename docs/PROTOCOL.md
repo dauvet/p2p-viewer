@@ -107,6 +107,12 @@ Client sequence numbers start at 1 and increase across both transports. All inte
 
 Each reliable action occupies one client uni-stream in opening order, terminated by FIN. Prefix the event with the u32 sequence. Opcodes 1/2 carry a set-1 scan code (E0 prefix in high byte for extended keys). Opcodes 3/4 carry button 1/2/3 (left/right/middle) followed by absolute x and y so a lost move cannot misplace a click. Opcode 5 carries vertical wheel i32. Opcode 7 activates or renews control every 400 ms. Opcode 6 releases held input and disables control. Both have no payload. After two seconds without renewal during control the host closes the session and attempts to release held keys and buttons.
 
+### Input feedback (IE01)
+
+After RC04 and RM01, the host may open a third unidirectional stream prefixed with ASCII IE01. Each following byte is a complete status snapshot. Bits 0 through 3 indicate outstanding Windows refusals for movement, buttons, keyboard and wheel. Bit 4 means display recovery paused input. Bit 5 means a held release is pending. Bits 6 and 7 must be zero. The initial snapshot is followed by changes. Losing this optional stream does not stop input. No key values, positions or application names are included.
+
+The viewer may replace consecutive unsent positions of the same kind with their latest value before sequence assignment. No coalescing across reliable actions. The final eight queue slots are reserved for reliable records. A full reliable queue disables input and the host lease protects against stuck keys.
+
 ### Relative pointer extension (RM01)
 
 A capable host sends a second uni-stream containing RM01 and FIN after RC04. The client uses relative mode only after seeing this offer. Absolute mode still works with RC04 alone. Switching modes requires releasing control first.

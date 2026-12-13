@@ -347,6 +347,7 @@ static CGEventRef shortcut(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 - (BOOL)hasPresentedFrame { return self.decoder.hasPresentedFrame; }
+- (uint8_t)inputStatus { return pv_input_status(self.port); }
 - (BOOL)controlReady { return pv_control_ready(self.port); }
 - (void)refreshVideo { pv_refresh_video(self.port); }
 

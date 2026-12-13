@@ -150,11 +150,65 @@ impl Session {
     /// Report validated lease renewals separately from OS input (true for relative motion).
     pub async fn desktop_host_observed(
         &self,
+        apply: impl FnMut(Action) -> Result<()>,
+        lease: impl FnMut(bool),
+    ) -> Result<()> {
+        self.offer_desktop().await?;
+        self.read_actions(apply, lease).await
+    }
+
+    async fn offer_desktop(&self) -> Result<()> {
+        self.uni(OFFER).await?;
+        self.uni(b"RM01").await
+    }
+
+    /// IE01 is optional. A legacy or slow viewer must never stall reliable input.
+    pub async fn desktop_host_with_status(
+        &self,
+        status: tokio::sync::watch::Receiver<u8>,
+        apply: impl FnMut(Action) -> Result<()>,
+        lease: impl FnMut(bool),
+    ) -> Result<()> {
+        self.offer_desktop().await?;
+        let actions = self.read_actions(apply, lease);
+        tokio::pin!(actions);
+        tokio::select! {
+            result=&mut actions=>result,
+            _=self.write_status(status)=>actions.await,
+        }
+    }
+
+    async fn write_status(&self, mut status: tokio::sync::watch::Receiver<u8>) -> Result<()> {
+        let mut tx = self.conn.open_uni().await?;
+        tx.write_all(b"IE01").await?;
+        loop {
+            let mask = *status.borrow_and_update();
+            tx.write_all(&[mask]).await?;
+            if status.changed().await.is_err() {
+                tx.finish()?;
+                return Ok(());
+            }
+        }
+    }
+    /// Only call after receiving RM01. Opaque, bounded snapshots, no input values.
+    pub async fn read_input_status(&self, mut publish: impl FnMut(u8)) -> Result<()> {
+        let mut rx = self.conn.accept_uni().await?;
+        let mut magic = [0; 4];
+        rx.read_exact(&mut magic).await?;
+        ensure!(&magic == b"IE01", "invalid input status offer");
+        let mut mask = [0];
+        loop {
+            rx.read_exact(&mut mask).await?;
+            ensure!(mask[0] & 0xc0 == 0, "invalid input status flags");
+            publish(mask[0]);
+        }
+    }
+
+    async fn read_actions(
+        &self,
         mut apply: impl FnMut(Action) -> Result<()>,
         mut lease: impl FnMut(bool),
     ) -> Result<()> {
-        self.uni(OFFER).await?;
-        self.uni(b"RM01").await?;
         let mut pointer = Pointer::default();
         let mut active = false;
         let mut deadline = Instant::now();

@@ -19,6 +19,41 @@ private struct Surface: NSViewRepresentable {
     func updateNSView(_ nsView: PVViewer, context: Context) {}
 }
 
+private struct ControlBanner: View {
+    let viewer: PVViewer
+    let relative: Bool
+    @State private var flags: UInt8 = 0
+
+    private var warning: String? {
+        if flags & 16 != 0 { return "Control paused while Windows restores the display" }
+        if flags & 32 != 0 { return "Waiting for Windows to release a held key or button" }
+        let names = ["pointer movement", "mouse buttons", "keyboard", "scrolling"]
+        let denied = names.indices.filter { flags & (1 << $0) != 0 }.map { names[$0] }
+        return denied.isEmpty ? nil : "Windows declined " + denied.joined(separator: ", ")
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text("\(relative ? "Pointer locked" : "Controlling Windows")  ·  Esc to release")
+                .padding(8).background(.black.opacity(0.8), in: Capsule())
+            if let warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.yellow).font(.callout.weight(.medium))
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(.black.opacity(0.9), in: RoundedRectangle(cornerRadius: 10))
+            }
+            Spacer()
+        }.padding().allowsHitTesting(false)
+        .task {
+            while !Task.isCancelled {
+                let next = viewer.inputStatus
+                if next != flags { flags = next }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+        }
+    }
+}
+
 private struct ViewerScreen: View {
     @AppStorage("endpoint") private var endpoint = ""
     @State private var hosts: [String] = []
@@ -55,12 +90,8 @@ private struct ViewerScreen: View {
             if let viewer {
                 Surface(viewer: viewer).id(ObjectIdentifier(viewer))
             }
-            if playing && controlling {
-                VStack {
-                    Text("\(relativeMouse ? "Pointer locked" : "Controlling Windows")  ·  Esc to release")
-                        .padding(8).background(.black.opacity(0.8), in: Capsule())
-                    Spacer()
-                }.padding().allowsHitTesting(false)
+            if playing && controlling, let viewer {
+                ControlBanner(viewer: viewer, relative: relativeMouse)
             } else if playing && !videoReady {
                 VStack(spacing: 16) {
                     ProgressView()

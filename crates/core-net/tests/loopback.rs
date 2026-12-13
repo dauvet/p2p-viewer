@@ -87,9 +87,23 @@ async fn run(simulated: bool) -> Result<()> {
             use core_net::desktop::Action::*;
             exercise_cursor(&host, &client).await?;
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let (status, updates) = tokio::sync::watch::channel(0);
             let sender = async {
                 client.wait_for_control().await?;
                 client.wait_for_relative().await?;
+                let (publish, mut feedback) = tokio::sync::mpsc::unbounded_channel();
+                let check = async {
+                    assert_eq!(feedback.recv().await, Some(0));
+                    for flags in [1, 5, 34, 16, 0] {
+                        status.send_replace(flags);
+                        assert_eq!(feedback.recv().await, Some(flags));
+                    }
+                };
+                tokio::select! {
+                    _=check=>{},
+                    result=client.read_input_status(|mask|publish.send(mask).unwrap())=>panic!("unexpected status end {result:?}")
+                }
+                // Dropping the optional feedback stream must not stop input.
                 client.desktop_send(1, Heartbeat).await?;
                 client.desktop_send(2, Button(1, true, 30, 40)).await?;
                 assert_eq!(rx.recv().await, Some(Button(1, true, 30, 40)));
@@ -160,7 +174,8 @@ async fn run(simulated: bool) -> Result<()> {
             let mut leases = Vec::new();
             let (sent, received) = tokio::join!(
                 sender,
-                host.desktop_host_observed(
+                host.desktop_host_with_status(
+                    updates,
                     |event| {
                         tx.send(event)?;
                         Ok(())
